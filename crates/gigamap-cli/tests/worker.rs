@@ -9,8 +9,9 @@ use gigamap_core::worker::{Launcher, Worker};
 fn worker_serves_reports_over_the_protocol() {
     let exe = Path::new(env!("CARGO_BIN_EXE_gigamap"));
     let mut w = Worker::spawn(exe, Launcher::Direct).expect("worker starts");
-    // No scan keeps this fast; it still exercises the full round trip.
-    let r = w.report(false, None, |_| {}).expect("report");
+    // A real scan, so every part of the report crosses the wire.
+    let r = w.report(true, None, |_| {}).expect("report");
+    assert!(r.filesystems.iter().any(|f| f.breakdown.is_some()));
     assert_eq!(r.privileged, w.root);
     // A second request on the same worker works too (one auth per session).
     let r2 = w.report(false, None, |_| {}).expect("second report");

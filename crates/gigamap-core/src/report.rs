@@ -68,7 +68,7 @@ pub struct Breakdown {
     /// folders). Negative: shared/compressed data counted more than once.
     pub unaccounted: i64,
     pub unreadable_dirs: u64,
-    #[serde(flatten)]
+    /// Raw folder-walk results (per-category totals, folders, timing).
     pub scan: ScanResult,
 }
 
