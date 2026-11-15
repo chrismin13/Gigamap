@@ -16,7 +16,7 @@ that adds up to what the disk actually uses, then helps clean up safely.
 ```sh
 cargo build --release
 ./target/release/gigamap report          # what your user can see
-sudo ./target/release/gigamap report     # complete scan
+./target/release/gigamap report --root   # asks for admin rights: exact sizes, snapshots
 ./target/release/gigamap report --json   # machine-readable
 ./target/release/gigamap inspect flatpak # drill into a category (run without one to list)
 ```
@@ -24,7 +24,8 @@ sudo ./target/release/gigamap report     # complete scan
 ## Layout
 
 - `crates/gigamap-core`: analysis library (no GUI, no C dependencies)
-- `crates/gigamap-cli`: the `gigamap` command
+- `crates/gigamap-cli`: the `gigamap` command, which is also the privileged
+  worker (`gigamap worker`) that front ends start through `pkexec`
 
 ## License
 

@@ -2,7 +2,7 @@ use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use gigamap_core::categories::CATEGORIES;
 use gigamap_core::containers::ContainerKind;
@@ -10,6 +10,7 @@ use gigamap_core::host::Host;
 use gigamap_core::report::{self, FsReport, Report, ReportOptions, Severity, human};
 use gigamap_core::sample::SampleOptions;
 use gigamap_core::suggest::{Risk, Suggestion};
+use gigamap_core::worker::{self, Launcher, Worker};
 
 #[derive(Parser)]
 #[command(
@@ -26,6 +27,9 @@ struct Cli {
     /// Skip exact measurement; use the folder walk's numbers only
     #[arg(long, global = true)]
     no_sample: bool,
+    /// Ask for admin rights (via pkexec) to see and measure everything
+    #[arg(long, global = true)]
+    root: bool,
 }
 
 #[derive(Subcommand)]
@@ -39,6 +43,9 @@ enum Command {
         #[arg(long)]
         no_scan: bool,
     },
+    /// Serve privileged requests on stdin/stdout (started by the app via pkexec)
+    #[command(hide = true)]
+    Worker,
     /// Show what's inside one category (e.g. flatpak, containers, caches, home)
     Inspect {
         /// Category id; run without one to list them
@@ -51,16 +58,16 @@ enum Command {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let sample =
-        (!cli.no_sample && cli.sample_secs > 0.0 && report::running_as_root()).then(|| {
-            SampleOptions {
-                duration: Duration::from_secs_f64(cli.sample_secs),
-                ..Default::default()
-            }
-        });
+    let how = How {
+        sample_secs: (!cli.no_sample && cli.sample_secs > 0.0).then_some(cli.sample_secs),
+        elevate: cli.root && !report::running_as_root(),
+    };
     match cli.command {
+        Command::Worker => {
+            worker::serve(std::io::stdin().lock(), std::io::stdout())?;
+        }
         Command::Report { json, no_scan } => {
-            let report = build_report(!no_scan, sample)?;
+            let report = build_report(!no_scan, how)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -78,21 +85,46 @@ fn main() -> Result<()> {
             let Some(cat) = CATEGORIES.iter().find(|c| c.id == id) else {
                 anyhow::bail!("unknown category '{id}'; run `gigamap inspect` to list them");
             };
-            let report = build_report(true, sample)?;
+            let report = build_report(true, how)?;
             print_inspect(&report, cat.id, all);
         }
     }
     Ok(())
 }
 
-fn build_report(scan: bool, sample: Option<SampleOptions>) -> Result<Report> {
+#[derive(Clone, Copy)]
+struct How {
+    sample_secs: Option<f64>,
+    /// Run in a root worker started through pkexec.
+    elevate: bool,
+}
+
+fn build_report(scan: bool, how: How) -> Result<Report> {
     let progress = AtomicU64::new(0);
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
-        if scan && std::io::stderr().is_terminal() {
-            s.spawn(|| show_progress(&progress, &done));
-        }
-        let r = report::build(&Host::default(), ReportOptions { scan, sample }, &progress);
+        let show = scan && std::io::stderr().is_terminal();
+        let r = if how.elevate {
+            let exe = std::env::current_exe().context("finding own executable")?;
+            let mut w = Worker::spawn(&exe, Launcher::Pkexec)?;
+            if show {
+                s.spawn(|| show_progress(&progress, &done));
+            }
+            w.report(scan, how.sample_secs, |n| progress.store(n, Relaxed))
+        } else {
+            if show {
+                s.spawn(|| show_progress(&progress, &done));
+            }
+            // Exact measurement needs root; without it we just walk.
+            let sample = how
+                .sample_secs
+                .filter(|_| report::running_as_root())
+                .map(|secs| SampleOptions {
+                    duration: Duration::from_secs_f64(secs),
+                    ..Default::default()
+                });
+            report::build(&Host::default(), ReportOptions { scan, sample }, &progress)
+        };
         done.store(true, Relaxed);
         r
     })
@@ -190,7 +222,7 @@ fn print_report(r: &Report) {
     }
 
     if !r.privileged {
-        println!("Tip: run as root (sudo gigamap report) to scan every folder.");
+        println!("Tip: add --root to see every folder and measure exact sizes.");
     }
 }
 
@@ -435,7 +467,7 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
     }
 
     if !r.privileged {
-        println!("Tip: run as root for complete numbers.");
+        println!("Tip: add --root for complete numbers.");
     }
 }
 

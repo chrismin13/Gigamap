@@ -16,7 +16,7 @@ use crate::du::{self, Usage};
 use crate::host::Host;
 use crate::users::User;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ContainerKind {
     Distrobox,
@@ -24,7 +24,7 @@ pub enum ContainerKind {
     Plain,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Container {
     pub id: String,
     pub name: String,
@@ -38,7 +38,7 @@ pub struct Container {
     pub complete: bool,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Image {
     pub id: String,
     pub names: Vec<String>,
@@ -59,7 +59,7 @@ impl Image {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Store {
     /// User the store belongs to ("root" for the system store).
     pub owner: String,
@@ -71,7 +71,7 @@ pub struct Store {
     pub complete: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ContainersReport {
     pub stores: Vec<Store>,
 }

@@ -20,3 +20,4 @@ pub mod scan;
 pub mod suggest;
 pub mod users;
 pub mod volumes;
+pub mod worker;

@@ -8,8 +8,12 @@ Rust workspace; a GTK4/libadwaita GUI is planned.
 - `gigamap-core` is the library everything uses. Keep it free of GTK and of C
   libraries (libostree, libflatpak, libbtrfsutil) so the CLI can build as a
   static musl binary that runs on any host.
-- `gigamap-cli` (`gigamap`) is usable on its own and will also be the
-  privileged worker the GUI starts via `pkexec` (`gigamap worker`, not yet built).
+- `gigamap-cli` (`gigamap`) is usable on its own and is also the privileged
+  worker: `gigamap worker` speaks newline-delimited JSON on stdin/stdout
+  (`core::worker`), started via `pkexec` (`--root` in the CLI). Requests are a
+  closed set of typed operations; never add one that runs commands or acts on
+  client-chosen paths without validation. Bump `worker::PROTOCOL` on breaking
+  changes. The worker exits when stdin closes.
 - The GUI will link `core` directly for unprivileged work.
 - Read state directly (sysfs, procfs, on-disk formats); make changes through
   each system's own tool (`flatpak`, `rpm-ostree`, `podman`, `journalctl`).

@@ -8,14 +8,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::du;
 use crate::host::Host;
 use crate::keyfile::KeyFile;
 use crate::users::User;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RefKind {
     App,
@@ -31,7 +31,7 @@ impl RefKind {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FlatpakRef {
     pub kind: RefKind,
     pub id: String,
@@ -86,7 +86,7 @@ impl FlatpakRef {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Installation {
     /// "system" or "user (name)".
     pub name: String,
@@ -95,7 +95,7 @@ pub struct Installation {
     pub refs: Vec<FlatpakRef>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeftoverData {
     pub user: String,
     pub app_id: String,
@@ -103,7 +103,7 @@ pub struct LeftoverData {
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FlatpakReport {
     pub installations: Vec<Installation>,
     /// `~/.var/app/<id>` folders for apps that aren't installed anymore.

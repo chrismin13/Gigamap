@@ -15,14 +15,14 @@ use std::time::{Duration, Instant};
 
 use dashmap::{DashMap, DashSet};
 use rayon::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::categories::{CATEGORIES, CategoryId, Rules, fallback};
 use crate::host::Host;
 use crate::mounts::Mount;
 
 /// A mount point to walk from, and which path inside the filesystem it shows.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanRoot {
     pub mount_point: PathBuf,
     pub fs_root: PathBuf,
@@ -57,7 +57,7 @@ pub fn plan_roots(fs_mounts: &[Mount]) -> Vec<ScanRoot> {
         .collect()
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CategoryTotals {
     /// Allocated bytes (`st_blocks × 512`).
     pub bytes: u64,
@@ -68,7 +68,7 @@ pub struct CategoryTotals {
     pub unreadable_dirs: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ScanResult {
     pub roots: Vec<ScanRoot>,
     pub categories: Vec<CategoryTotals>,
@@ -80,11 +80,11 @@ pub struct ScanResult {
     pub folders: Vec<FolderUsage>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FolderUsage {
     /// Host path of the folder.
     pub path: PathBuf,
-    pub category: &'static str,
+    pub category: String,
     pub bytes: u64,
     pub files: u64,
     /// True for the files sitting directly in a category's top folder, in
@@ -174,7 +174,7 @@ pub fn scan(
             let p = host.host_path(e.key());
             FolderUsage {
                 path: Path::new("/").join(p),
-                category: CATEGORIES[e.cat].id,
+                category: CATEGORIES[e.cat].id.to_string(),
                 bytes: e.bytes,
                 files: e.files,
                 loose_files: e.loose,

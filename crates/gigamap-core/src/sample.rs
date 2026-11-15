@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use dashmap::DashMap;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::btrfs::BtrfsFs;
 use crate::btrfs_ioctl::{self as ioc, Buffers, Ref};
@@ -40,9 +40,9 @@ impl Default for SampleOptions {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CategorySample {
-    pub id: &'static str,
+    pub id: String,
     /// On-disk bytes. Data shared between a live file and a snapshot is
     /// attributed to the live file; data shared between live files is split.
     pub bytes: u64,
@@ -53,7 +53,7 @@ pub struct CategorySample {
     pub margin: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubvolumeSample {
     pub id: u64,
     /// Path from the filesystem's top level.
@@ -66,7 +66,7 @@ pub struct SubvolumeSample {
     pub exclusive_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SampleResult {
     pub samples: u64,
     /// Samples that landed on data (the rest hit free space inside chunks).
@@ -176,7 +176,7 @@ pub fn sample(
         .iter()
         .zip(&acc.cats)
         .map(|(c, &(dist, excl))| CategorySample {
-            id: c.id,
+            id: c.id.to_string(),
             bytes: (dist * bytes_per_sample) as u64,
             exclusive_bytes: (excl as f64 * bytes_per_sample) as u64,
             margin: margin(dist),

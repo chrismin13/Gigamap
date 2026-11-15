@@ -1,0 +1,271 @@
+//! The privileged worker and its client.
+//!
+//! An unprivileged front end (CLI or GUI) starts `gigamap worker` as root,
+//! normally through `pkexec`, and talks to it over stdin/stdout with one JSON
+//! message per line. The worker lives until its stdin closes, so one
+//! authentication covers a whole session and the worker can't outlive the
+//! app that started it.
+//!
+//! Security: requests are a closed set of typed operations. The worker never
+//! runs commands or touches paths chosen by the client; anything that changes
+//! the system will be added here as its own request with its own checks.
+
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::host::Host;
+use crate::report::{self, Report, ReportOptions};
+use crate::sample::SampleOptions;
+
+/// Bump when requests or responses change incompatibly.
+pub const PROTOCOL: u32 = 1;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    /// Build a full report. `sample_secs` of `None` skips exact measurement.
+    Report {
+        scan: bool,
+        sample_secs: Option<f64>,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    /// First message after start-up.
+    Ready {
+        protocol: u32,
+        version: String,
+        root: bool,
+    },
+    /// Sent periodically while a request runs.
+    Progress {
+        files: u64,
+    },
+    Report {
+        report: Box<Report>,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// Run the worker loop until `input` reaches end of file.
+pub fn serve(input: impl BufRead, output: impl Write + Send) -> Result<()> {
+    let out = Mutex::new(output);
+    let send = |r: &Response| -> io::Result<()> {
+        let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
+        serde_json::to_writer(&mut *o, r)?;
+        o.write_all(b"\n")?;
+        o.flush()
+    };
+    send(&Response::Ready {
+        protocol: PROTOCOL,
+        version: env!("CARGO_PKG_VERSION").into(),
+        root: report::running_as_root(),
+    })?;
+
+    for line in input.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let req: Request = match serde_json::from_str(&line) {
+            Ok(r) => r,
+            Err(e) => {
+                send(&Response::Error {
+                    message: format!("bad request: {e}"),
+                })?;
+                continue;
+            }
+        };
+        match req {
+            Request::Report { scan, sample_secs } => {
+                let opts = ReportOptions {
+                    scan,
+                    sample: sample_secs.filter(|s| *s > 0.0).map(|s| SampleOptions {
+                        duration: Duration::from_secs_f64(s.min(600.0)),
+                        ..Default::default()
+                    }),
+                };
+                let progress = AtomicU64::new(0);
+                let done = AtomicBool::new(false);
+                let result = std::thread::scope(|s| {
+                    s.spawn(|| {
+                        while !done.load(Relaxed) {
+                            std::thread::sleep(Duration::from_millis(200));
+                            let _ = send(&Response::Progress {
+                                files: progress.load(Relaxed),
+                            });
+                        }
+                    });
+                    let r = report::build(&Host::default(), opts, &progress);
+                    done.store(true, Relaxed);
+                    r
+                });
+                match result {
+                    Ok(report) => send(&Response::Report {
+                        report: Box::new(report),
+                    })?,
+                    Err(e) => send(&Response::Error {
+                        message: format!("{e:#}"),
+                    })?,
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// How to start the worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launcher {
+    /// As root via `pkexec`; the desktop's polkit agent (or a terminal
+    /// prompt) asks for an admin password.
+    Pkexec,
+    /// As the current user, no elevation. Used when already root and in tests.
+    Direct,
+}
+
+/// A running worker.
+pub struct Worker {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    pub root: bool,
+}
+
+impl Worker {
+    /// Start `program worker` and wait for it to be ready. `program` is the
+    /// `gigamap` binary and must be an absolute path for pkexec.
+    pub fn spawn(program: &Path, launcher: Launcher) -> Result<Self> {
+        let mut cmd = match launcher {
+            Launcher::Pkexec => {
+                let mut c = Command::new("pkexec");
+                c.arg(program);
+                c
+            }
+            Launcher::Direct => Command::new(program),
+        };
+        let mut child = cmd
+            .arg("worker")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .with_context(|| format!("starting {}", program.display()))?;
+        let stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().context("no worker stdout")?);
+        let mut w = Self {
+            child,
+            stdin,
+            stdout,
+            root: false,
+        };
+        match w.recv() {
+            Ok(Response::Ready { protocol, root, .. }) if protocol == PROTOCOL => {
+                w.root = root;
+                Ok(w)
+            }
+            Ok(Response::Ready { protocol, .. }) => {
+                bail!("worker speaks protocol {protocol}, expected {PROTOCOL}")
+            }
+            Ok(other) => bail!("unexpected first message from worker: {other:?}"),
+            Err(_) if launcher == Launcher::Pkexec => {
+                bail!("authentication was cancelled or failed")
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn send(&mut self, req: &Request) -> Result<()> {
+        let stdin = self.stdin.as_mut().context("worker closed")?;
+        serde_json::to_writer(&mut *stdin, req)?;
+        stdin.write_all(b"\n")?;
+        stdin.flush()?;
+        Ok(())
+    }
+
+    fn recv(&mut self) -> Result<Response> {
+        let mut line = String::new();
+        if self.stdout.read_line(&mut line)? == 0 {
+            bail!("worker exited");
+        }
+        serde_json::from_str(&line).context("malformed message from worker")
+    }
+
+    /// Build a report in the worker, calling `on_progress` with the number of
+    /// files scanned so far.
+    pub fn report(
+        &mut self,
+        scan: bool,
+        sample_secs: Option<f64>,
+        mut on_progress: impl FnMut(u64),
+    ) -> Result<Report> {
+        self.send(&Request::Report { scan, sample_secs })?;
+        loop {
+            match self.recv()? {
+                Response::Progress { files } => on_progress(files),
+                Response::Report { report } => return Ok(*report),
+                Response::Error { message } => bail!("worker: {message}"),
+                Response::Ready { .. } => bail!("unexpected Ready from worker"),
+            }
+        }
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // Closing stdin makes the worker exit.
+        drop(self.stdin.take());
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn serve_rejects_garbage_and_exits_on_eof() {
+        let input = b"not json\n\n" as &[u8];
+        let mut out = Vec::new();
+        serve(input, &mut out).unwrap();
+        let lines: Vec<Response> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert!(matches!(
+            lines[0],
+            Response::Ready {
+                protocol: PROTOCOL,
+                ..
+            }
+        ));
+        assert!(matches!(lines[1], Response::Error { .. }));
+        assert_eq!(lines.len(), 2);
+    }
+
+    #[test]
+    fn requests_round_trip() {
+        let r = Request::Report {
+            scan: true,
+            sample_secs: Some(2.0),
+        };
+        let s = serde_json::to_string(&r).unwrap();
+        assert_eq!(s, r#"{"type":"report","scan":true,"sample_secs":2.0}"#);
+        assert!(matches!(
+            serde_json::from_str::<Request>(&s).unwrap(),
+            Request::Report { scan: true, .. }
+        ));
+    }
+}

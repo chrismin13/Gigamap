@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::containers::ContainersReport;
 use crate::flatpak::FlatpakReport;
@@ -12,7 +12,7 @@ use crate::scan::FolderUsage;
 
 const MIB: u64 = 1 << 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Risk {
     /// Nothing of value is lost; it's regenerated or re-downloaded on demand.
@@ -21,10 +21,10 @@ pub enum Risk {
     Caution,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Suggestion {
     /// Stable identifier for the kind of cleanup (future action id).
-    pub kind: &'static str,
+    pub kind: String,
     pub title: String,
     pub detail: String,
     pub risk: Risk,
@@ -59,7 +59,7 @@ fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
     let (pinned, unpinned): (Vec<_>, Vec<_>) = unused.into_iter().partition(|(_, r)| r.pinned);
     if !unpinned.is_empty() {
         out.push(Suggestion {
-            kind: "flatpak-unused",
+            kind: "flatpak-unused".into(),
             title: format!("{} Flatpak runtimes no app uses", unpinned.len()),
             detail: "Left behind after apps were removed or updated to a newer runtime. \
                      Same as `flatpak uninstall --unused`."
@@ -74,7 +74,7 @@ fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
     }
     if !pinned.is_empty() {
         out.push(Suggestion {
-            kind: "flatpak-pinned-unused",
+            kind: "flatpak-pinned-unused".into(),
             title: format!("{} pinned Flatpak runtimes no app uses", pinned.len()),
             detail: "Flatpak pins runtimes that were installed directly (by you or your \
                      distro's setup), so `flatpak uninstall --unused` never removes them, \
@@ -96,7 +96,7 @@ fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
         .collect();
     if !sdks.is_empty() {
         out.push(Suggestion {
-            kind: "flatpak-sdks",
+            kind: "flatpak-sdks".into(),
             title: format!("{} Flatpak SDKs apps don't need to run", sdks.len()),
             detail: "Development kits for building apps. Installed apps list them, so \
                      Flatpak keeps them, but apps run without them. Remove them unless you \
@@ -112,7 +112,7 @@ fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
     }
     if !f.leftover_data.is_empty() {
         out.push(Suggestion {
-            kind: "flatpak-leftover-data",
+            kind: "flatpak-leftover-data".into(),
             title: format!(
                 "Data from {} uninstalled Flatpak apps",
                 f.leftover_data.len()
@@ -142,7 +142,7 @@ fn container_suggestions(c: &ContainersReport, out: &mut Vec<Suggestion>) {
         unused.into_iter().partition(|(_, i)| i.names.is_empty());
     if !dangling.is_empty() {
         out.push(Suggestion {
-            kind: "container-dangling-images",
+            kind: "container-dangling-images".into(),
             title: format!("{} untagged container images", dangling.len()),
             detail: "Old image versions replaced by newer pulls and not used by any \
                      container. Same as `podman image prune`."
@@ -157,7 +157,7 @@ fn container_suggestions(c: &ContainersReport, out: &mut Vec<Suggestion>) {
     }
     if !named.is_empty() {
         out.push(Suggestion {
-            kind: "container-unused-images",
+            kind: "container-unused-images".into(),
             title: format!("{} container images no container uses", named.len()),
             detail: "They'd be downloaded again the next time something needs them.".into(),
             risk: Risk::Caution,
@@ -198,7 +198,7 @@ fn sum_where(
 fn folder_suggestions(folders: &[FolderUsage], out: &mut Vec<Suggestion>) {
     let (bytes, items) = sum_where(folders, "caches", |p| p.ends_with(".cache"));
     out.push(Suggestion {
-        kind: "user-caches",
+        kind: "user-caches".into(),
         title: "App caches in home folders".into(),
         detail: "Apps rebuild these as needed; some may start slower the first time \
                  afterwards."
@@ -210,7 +210,7 @@ fn folder_suggestions(folders: &[FolderUsage], out: &mut Vec<Suggestion>) {
 
     let (bytes, items) = sum_where(folders, "trash", |_| true);
     out.push(Suggestion {
-        kind: "empty-trash",
+        kind: "empty-trash".into(),
         title: "Trash".into(),
         detail: "Files you already deleted. Emptying the trash removes them for good.".into(),
         risk: Risk::Caution,
@@ -226,7 +226,7 @@ fn folder_suggestions(folders: &[FolderUsage], out: &mut Vec<Suggestion>) {
         .filter(|j| j.bytes > 2 * KEEP)
     {
         out.push(Suggestion {
-            kind: "journal-vacuum",
+            kind: "journal-vacuum".into(),
             title: "Old system logs".into(),
             detail: format!(
                 "The systemd journal is {}. Trimming it to the newest 256 MiB keeps recent \

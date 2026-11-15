@@ -3,13 +3,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::mounts::Mount;
 
 /// One block-group type (data, metadata or system) as reported in
 /// `/sys/fs/btrfs/<uuid>/allocation/<type>/`.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Space {
     /// Logical size of the chunks allocated for this type.
     pub total: u64,
@@ -40,7 +40,7 @@ impl Space {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BtrfsFs {
     pub uuid: String,
     pub label: Option<String>,

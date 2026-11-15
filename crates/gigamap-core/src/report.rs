@@ -3,7 +3,7 @@
 use std::sync::atomic::AtomicU64;
 
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::btrfs::{self, BtrfsFs};
 use crate::categories::{CATEGORIES, Rules};
@@ -28,7 +28,7 @@ pub struct ReportOptions {
     pub sample: Option<SampleOptions>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Report {
     pub filesystems: Vec<FsReport>,
     pub other_volumes: Vec<Volume>,
@@ -42,7 +42,7 @@ pub struct Report {
     pub privileged: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct FsReport {
     pub fs: BtrfsFs,
     pub size: u64,
@@ -59,7 +59,7 @@ pub struct FsReport {
     pub findings: Vec<Finding>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Breakdown {
     /// Categories with any usage, largest first. Sizes are raw on-disk bytes.
     pub categories: Vec<CategoryUsage>,
@@ -72,11 +72,11 @@ pub struct Breakdown {
     pub scan: ScanResult,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct CategoryUsage {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub description: &'static str,
+    pub id: String,
+    pub name: String,
+    pub description: String,
     /// Best estimate of raw on-disk bytes: sampled when available, otherwise
     /// the scan's referenced bytes.
     pub bytes: u64,
@@ -90,14 +90,14 @@ pub struct CategoryUsage {
     pub unreadable_dirs: u64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Info,
     Warning,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Finding {
     pub severity: Severity,
     pub title: String,
@@ -200,9 +200,9 @@ fn breakdown(fs: &BtrfsFs, scan: ScanResult, sampled: Option<&SampleResult>) -> 
             let referenced = (t.bytes as f64 * ratio) as u64;
             let s = sampled.map(|s| &s.categories[i]);
             CategoryUsage {
-                id: c.id,
-                name: c.name,
-                description: c.description,
+                id: c.id.to_string(),
+                name: c.name.to_string(),
+                description: c.description.to_string(),
                 bytes: s.map_or(referenced, |s| s.bytes),
                 referenced_bytes: referenced,
                 exclusive_bytes: s.map(|s| s.exclusive_bytes),
