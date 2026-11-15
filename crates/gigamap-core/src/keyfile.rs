@@ -37,19 +37,3 @@ impl KeyFile {
             .map(|(s, kv)| (s.as_str(), kv.as_slice()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_flatpak_metadata() {
-        let k = KeyFile::parse(
-            "[Runtime]\nname = org.x.GL\n\n[ExtensionOf]\nref = runtime/org.x/x86_64/1\n\n[Extension org.x.Locale]\ndirectory=share/runtime/locale\n",
-        );
-        assert_eq!(k.get("Runtime", "name"), Some("org.x.GL"));
-        assert_eq!(k.get("ExtensionOf", "ref"), Some("runtime/org.x/x86_64/1"));
-        assert_eq!(k.sections().count(), 3);
-        assert_eq!(k.get("Runtime", "missing"), None);
-    }
-}

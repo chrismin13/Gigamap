@@ -131,7 +131,7 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
                 .filter_map(|fs: &FsReport| fs.breakdown.as_ref())
                 .flat_map(|b| b.scan.folders.iter().cloned())
                 .collect();
-            suggest::suggestions(f, c, &folders)
+            suggest::suggestions(&users, f, c, &folders)
         }
         _ => Vec::new(),
     };
@@ -238,22 +238,28 @@ fn findings(
         if meta_fill > 0.75 {
             out.push(Finding {
                 severity: Severity::Warning,
-                title: format!("Metadata is {:.0}% full and can't grow", meta_fill * 100.0),
+                title: "Your disk could report \"full\" while it still has free space".into(),
                 detail: format!(
-                    "All of the disk is already handed out to chunks, so btrfs has no room to \
-                     add metadata space. If metadata fills up, writes fail with \"No space left \
-                     on device\" even though {} still looks free. A filtered balance returns \
-                     mostly-empty data chunks to the unallocated pool and fixes this.",
+                    "Btrfs keeps two kinds of space: one for your files' contents, and a smaller \
+                     one for the records that keep track of them (metadata). The records area \
+                     is {:.0}% full and can't grow, because all remaining space is already set \
+                     aside for file contents. If it fills up, saving files fails with \"No \
+                     space left on device\" even though {} looks free. The fix is a quick \
+                     \"balance\", which hands set-aside but empty space back. It doesn't touch \
+                     your files: sudo btrfs balance start -dusage=10 /var",
+                    meta_fill * 100.0,
                     human(slack)
                 ),
             });
         } else {
             out.push(Finding {
                 severity: Severity::Info,
-                title: "The whole disk is allocated to chunks".into(),
+                title: "All free space is set aside for file contents".into(),
                 detail: format!(
-                    "{} of free space sits inside existing data chunks. That's fine for file \
-                     data, but nothing is left to grow metadata if it fills up.",
+                    "Btrfs has set aside all of your disk for file contents. The {} free is \
+                     fine for saving files, but there's no room left for the records that \
+                     track them (metadata) to grow. Nothing to worry about yet; Gigamap will \
+                     warn you if those records start filling up.",
                     human(slack)
                 ),
             });
@@ -270,12 +276,14 @@ fn findings(
             out.push(Finding {
                 severity: Severity::Info,
                 title: format!(
-                    "{} in {} snapshots or unmounted subvolumes",
+                    "{} is hidden in {} snapshots or storage areas",
                     human(hidden.iter().map(|v| v.exclusive_bytes).sum()),
                     hidden.len()
                 ),
-                detail: "This data isn't visible in any mounted folder, so file managers \
-                         and `du` can't see it. Deleting those subvolumes frees it."
+                detail: "Snapshots are saved copies of how your disk looked at some point, \
+                         and btrfs can have other storage areas (subvolumes) that don't show \
+                         up as folders. Your file manager can't see this data, but it takes \
+                         space. Deleting snapshots you no longer need frees it."
                     .into(),
             });
         }
@@ -285,30 +293,36 @@ fn findings(
         let used = fs.data.disk_used.max(1) as f64;
         if b.unaccounted > 0 && b.unaccounted as f64 / used > 0.05 {
             let why = if privileged {
-                "most likely snapshots or subvolumes that aren't mounted"
+                "most likely snapshots or hidden storage areas"
             } else {
-                "snapshots or unmounted subvolumes, or folders this user can't read"
+                "probably folders only an administrator can open, or snapshots"
             };
             out.push(Finding {
                 severity: Severity::Info,
-                title: format!("{} not found by the scan", human(b.unaccounted as u64)),
-                detail: format!("btrfs reports more data than the scan could see: {why}."),
+                title: format!("{} couldn't be looked into", human(b.unaccounted as u64)),
+                detail: format!(
+                    "The disk holds more than Gigamap could see ({why}). Add --root to \
+                     see everything."
+                ),
             });
         } else if b.unaccounted < 0 && (-b.unaccounted) as f64 / used > 0.05 {
             out.push(Finding {
                 severity: Severity::Info,
-                title: format!("{} is shared or compressed", human((-b.unaccounted) as u64)),
-                detail: "Some data is stored once but appears in several places (reflinks, \
-                         snapshots) or is compressed, so the per-category sizes add up to more \
-                         than the disk actually uses."
+                title: format!(
+                    "Sizes above add up to {} too much",
+                    human((-b.unaccounted) as u64)
+                ),
+                detail: "Btrfs can store a file once even when it appears in several places, \
+                         and it compresses some files, so adding up folder sizes overcounts. \
+                         Add --root for exact sizes."
                     .into(),
             });
         }
         if b.unreadable_dirs > 0 && !privileged {
             out.push(Finding {
                 severity: Severity::Info,
-                title: format!("{} folders couldn't be read", b.unreadable_dirs),
-                detail: "Run as root for a complete scan.".into(),
+                title: format!("{} folders need administrator access", b.unreadable_dirs),
+                detail: "Their size isn't counted above. Add --root to include them.".into(),
             });
         }
     }

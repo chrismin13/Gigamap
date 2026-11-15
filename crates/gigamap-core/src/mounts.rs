@@ -78,19 +78,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_btrfs_subvol_line() {
-        let l = "97 1 0:37 /home /var/home rw,relatime shared:5 - btrfs /dev/mapper/luks-x rw,ssd,subvolid=257,subvol=/home";
+    fn parses_mountinfo_line() {
+        let l = r"97 1 0:37 /home /var/home/My\040Disk rw,relatime shared:5 - btrfs /dev/mapper/luks-x rw,subvol=/home";
         let m = parse_line(l).unwrap();
         assert_eq!(m.dev, (0, 37));
         assert_eq!(m.root, PathBuf::from("/home"));
-        assert_eq!(m.mount_point, PathBuf::from("/var/home"));
-        assert_eq!(m.fs_type, "btrfs");
-        assert_eq!(m.source, "/dev/mapper/luks-x");
-    }
-
-    #[test]
-    fn unescapes_spaces() {
-        assert_eq!(unescape(r"/mnt/My\040Disk"), "/mnt/My Disk");
-        assert_eq!(unescape(r"/a\\b"), r"/a\\b");
+        assert_eq!(m.mount_point, PathBuf::from("/var/home/My Disk"));
+        assert_eq!(
+            (m.fs_type.as_str(), m.source.as_str()),
+            ("btrfs", "/dev/mapper/luks-x")
+        );
     }
 }

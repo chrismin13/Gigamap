@@ -7,6 +7,7 @@
 pub mod btrfs;
 pub mod btrfs_ioctl;
 pub mod categories;
+pub mod cleanup;
 pub mod containers;
 pub mod du;
 pub mod flatpak;

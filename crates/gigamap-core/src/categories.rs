@@ -25,25 +25,25 @@ pub const CATEGORIES: &[Category] = &[
     Category {
         id: "os",
         name: "Operating system",
-        description: "OS images managed by rpm-ostree/bootc, including layered packages and rollback deployments",
+        description: "Your system itself: the OS image, extra packages you added on top, and the previous version kept so you can roll back",
         patterns: &["/sysroot/ostree"],
     },
     Category {
         id: "flatpak",
-        name: "Flatpak apps & runtimes",
-        description: "Installed Flatpak applications and the runtimes they depend on",
+        name: "Apps",
+        description: "Apps from your software center (Flatpak), plus the shared parts they need to run (runtimes)",
         patterns: &["/var/lib/flatpak", "/var/home/*/.local/share/flatpak"],
     },
     Category {
         id: "flatpak-data",
-        name: "Flatpak app data",
-        description: "Settings, caches and files Flatpak apps keep in ~/.var/app",
+        name: "App data & settings",
+        description: "Settings, logins and files your apps keep for themselves (in ~/.var/app)",
         patterns: &["/var/home/*/.var/app"],
     },
     Category {
         id: "containers",
-        name: "Containers & distroboxes",
-        description: "Podman/Docker images and containers, including distrobox and toolbox",
+        name: "Containers & Distroboxes",
+        description: "Separate Linux environments that run inside your system, and the images they're made from",
         patterns: &[
             "/var/lib/containers",
             "/var/lib/docker",
@@ -53,7 +53,7 @@ pub const CATEGORIES: &[Category] = &[
     Category {
         id: "games",
         name: "Games (Steam)",
-        description: "Steam installs, game libraries and shader caches",
+        description: "Steam, your installed games and their caches",
         patterns: &[
             "/var/home/*/.local/share/Steam",
             "/var/home/*/.steam",
@@ -62,14 +62,14 @@ pub const CATEGORIES: &[Category] = &[
     },
     Category {
         id: "android",
-        name: "Android (Waydroid)",
-        description: "Waydroid images and Android app data",
+        name: "Android apps (Waydroid)",
+        description: "The Android system and apps used by Waydroid",
         patterns: &["/var/lib/waydroid", "/var/home/*/.local/share/waydroid"],
     },
     Category {
         id: "vms",
         name: "Virtual machines",
-        description: "Disk images for libvirt, virt-manager and GNOME Boxes",
+        description: "Virtual computers' disks (GNOME Boxes, virt-manager)",
         patterns: &[
             "/var/lib/libvirt/images",
             "/var/home/*/.local/share/libvirt/images",
@@ -80,43 +80,43 @@ pub const CATEGORIES: &[Category] = &[
     Category {
         id: "homebrew",
         name: "Homebrew",
-        description: "Packages installed with brew",
+        description: "Command-line tools installed with brew",
         patterns: &["/var/home/linuxbrew"],
     },
     Category {
         id: "logs",
-        name: "Logs",
-        description: "System journal and log files",
+        name: "System logs",
+        description: "Records your system keeps of what happened, for troubleshooting",
         patterns: &["/var/log"],
     },
     Category {
         id: "caches",
         name: "Caches & temporary files",
-        description: "Data apps can regenerate: ~/.cache, /var/cache, /var/tmp",
+        description: "Copies apps keep so they load faster; apps recreate them if deleted",
         patterns: &["/var/cache", "/var/tmp", "/var/home/*/.cache"],
     },
     Category {
         id: "trash",
         name: "Trash",
-        description: "Files moved to the trash but not yet deleted",
+        description: "Files you deleted that are still in the trash",
         patterns: &["/var/home/*/.local/share/Trash"],
     },
     Category {
         id: "home",
-        name: "Personal files",
-        description: "Everything else in home folders",
+        name: "Your files",
+        description: "Documents, downloads, pictures and everything else in your home folder",
         patterns: &["/var/home", "/var/roothome"],
     },
     Category {
         id: "snapshots",
-        name: "Snapshots & hidden subvolumes",
-        description: "Data that only exists in btrfs snapshots or subvolumes that aren't mounted",
+        name: "Snapshots & hidden storage",
+        description: "Saved earlier states of your disk (snapshots) and storage areas that don't appear as normal folders",
         patterns: &[],
     },
     Category {
         id: "system",
         name: "Other system data",
-        description: "Everything else on the filesystem",
+        description: "Everything else your system stores",
         patterns: &[],
     },
 ];
@@ -193,37 +193,20 @@ fn normal_components(p: &Path, limit: usize) -> Vec<&OsStr> {
 mod tests {
     use super::*;
 
-    fn cat(p: &str) -> Option<&'static str> {
-        Rules::builtin()
-            .match_dir(Path::new(p))
-            .map(|i| CATEGORIES[i].id)
-    }
-
     #[test]
-    fn matches_wildcards_and_exact_depth() {
-        assert_eq!(cat("/var/home/alice/.cache"), Some("caches"));
-        assert_eq!(cat("/var/home/alice/.cache/foo"), None);
-        assert_eq!(cat("/var/home"), Some("home"));
-        assert_eq!(cat("/var/home/linuxbrew"), Some("homebrew"));
-        assert_eq!(cat("var/lib/flatpak"), Some("flatpak"));
-        assert_eq!(
-            cat("/var/home/a/.var/app/com.valvesoftware.Steam"),
-            Some("games")
-        );
-        assert_eq!(cat("/usr"), None);
-    }
-
-    #[test]
-    fn categorizes_files_by_deepest_ancestor() {
+    fn categorizes_paths() {
         let r = Rules::builtin();
         let id = |p: &str| CATEGORIES[r.categorize(Path::new(p))].id;
-        assert_eq!(id("/var/home/a/.cache/pip/x/y/z.whl"), "caches");
+        assert_eq!(id("/var/home/a/.cache/pip/x/y.whl"), "caches");
         assert_eq!(id("/var/home/a/Documents/x.pdf"), "home");
         assert_eq!(
-            id("/var/home/a/.var/app/com.valvesoftware.Steam/data/x"),
+            id("/var/home/a/.var/app/com.valvesoftware.Steam/x"),
             "games"
         );
+        assert_eq!(id("/var/home/linuxbrew/bin/x"), "homebrew");
         assert_eq!(id("/sysroot/ostree/repo/objects/ab/cd.file"), "os");
         assert_eq!(id("/var/lib/foo"), "system");
+        // The scanner relies on match_dir only matching a pattern's exact depth.
+        assert!(r.match_dir(Path::new("/var/home/a/.cache/pip")).is_none());
     }
 }

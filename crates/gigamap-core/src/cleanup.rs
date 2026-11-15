@@ -1,0 +1,550 @@
+//! Cleanup actions: a closed set of typed operations, each of which can be
+//! planned (dry run) and applied.
+//!
+//! Safety rules:
+//! - `apply` always re-plans from the action against the current system and
+//!   re-validates every target; a plan is never taken from the caller.
+//! - Names coming from callers (users, cache entries, app ids, refs, image
+//!   ids) are only used to pick among things found on the system, never
+//!   joined into paths unchecked.
+//! - Actions on a user's own files run *as that user*, so a root process
+//!   never deletes inside a home folder. Only system-wide actions need root.
+//! - Changes go through each system's own tool where one exists.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::containers;
+use crate::du;
+use crate::flatpak::{self, RefKind};
+use crate::host::Host;
+use crate::suggest::Risk;
+use crate::users::{self, User};
+
+const MIB: u64 = 1 << 20;
+
+/// Entries in ~/.cache that hold state for apps and services that are
+/// running right now (sockets, session helpers), not regenerable caches.
+/// Clearing "all caches" leaves these alone.
+const LIVE_CACHE_ENTRIES: &[&str] = &[
+    ".dbus-proxy",
+    ".flatpak",
+    ".flatpak-helper",
+    "flatpak",
+    "dconf",
+    "ibus",
+    "gvfsd",
+    "keyring",
+    "kioexec",
+];
+
+/// Which Flatpak installation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    System,
+    User(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum Action {
+    /// Delete the contents of a user's ~/.cache (or only the named entries).
+    ClearCache {
+        user: String,
+        entries: Option<Vec<String>>,
+    },
+    /// Permanently delete everything in a user's trash.
+    EmptyTrash { user: String },
+    /// Delete ~/.var/app/<id> folders of Flatpak apps that aren't installed.
+    RemoveAppData { user: String, app_ids: Vec<String> },
+    /// Trim the systemd journal to `keep_bytes`.
+    VacuumJournal { keep_bytes: u64 },
+    /// Uninstall Flatpak runtimes that no installed app needs to run.
+    FlatpakRemoveRuntimes {
+        installation: Scope,
+        refs: Vec<String>,
+    },
+    /// Remove container images no container uses.
+    RemoveImages {
+        owner: String,
+        image_ids: Vec<String>,
+    },
+}
+
+/// Who has to run an action.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Runner {
+    Root,
+    User(String),
+}
+
+impl Action {
+    pub fn runner(&self) -> Runner {
+        match self {
+            Action::ClearCache { user, .. }
+            | Action::EmptyTrash { user }
+            | Action::RemoveAppData { user, .. } => Runner::User(user.clone()),
+            Action::VacuumJournal { .. } => Runner::Root,
+            Action::FlatpakRemoveRuntimes { installation, .. } => match installation {
+                Scope::System => Runner::Root,
+                Scope::User(u) => Runner::User(u.clone()),
+            },
+            Action::RemoveImages { owner, .. } if owner == "root" => Runner::Root,
+            Action::RemoveImages { owner, .. } => Runner::User(owner.clone()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Step {
+    /// Delete everything inside a directory, keeping the directory.
+    RemoveContents(PathBuf),
+    /// Delete a directory tree or file.
+    RemoveTree(PathBuf),
+    /// Run a command (argv).
+    Run(Vec<String>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanItem {
+    pub label: String,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Plan {
+    pub action: Action,
+    pub title: String,
+    pub risk: Risk,
+    pub runner: Runner,
+    /// Estimated bytes freed.
+    pub bytes: u64,
+    pub items: Vec<PlanItem>,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepResult {
+    pub step: Step,
+    pub ok: bool,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Outcome {
+    pub plan: Plan,
+    pub results: Vec<StepResult>,
+}
+
+impl Outcome {
+    pub fn ok(&self) -> bool {
+        self.results.iter().all(|r| r.ok)
+    }
+}
+
+/// A single path component a caller may name: no separators, no `.`/`..`.
+fn valid_name(s: &str) -> bool {
+    !s.is_empty() && s != "." && s != ".." && !s.contains('/') && !s.contains('\0')
+}
+
+fn find_user(host: &Host, name: &str) -> Result<User> {
+    users::users(host)
+        .into_iter()
+        .find(|u| u.name == name)
+        .with_context(|| format!("no such user: {name}"))
+}
+
+fn size(host: &Host, p: &Path) -> u64 {
+    du::usage(&host.path(p), 1).bytes
+}
+
+/// Work out exactly what an action would do right now. Read-only.
+pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
+    let mut items = Vec::new();
+    let mut steps = Vec::new();
+    let (title, risk) = match action {
+        Action::ClearCache { user, entries } => {
+            let u = find_user(host, user)?;
+            let dir = u.home.join(".cache");
+            let names: Vec<String> = match entries {
+                None => list_names(host, &dir)
+                    .into_iter()
+                    .filter(|n| !LIVE_CACHE_ENTRIES.contains(&n.as_str()))
+                    .collect(),
+                Some(e) => {
+                    if let Some(bad) = e.iter().find(|n| !valid_name(n)) {
+                        bail!("invalid cache entry name: {bad:?}");
+                    }
+                    let present = list_names(host, &dir);
+                    e.iter().filter(|n| present.contains(n)).cloned().collect()
+                }
+            };
+            for n in names {
+                let p = dir.join(&n);
+                items.push(PlanItem {
+                    bytes: size(host, &p),
+                    label: p.display().to_string(),
+                });
+                steps.push(Step::RemoveTree(p));
+            }
+            (format!("Clear {user}'s app caches"), Risk::Safe)
+        }
+        Action::EmptyTrash { user } => {
+            let u = find_user(host, user)?;
+            let trash = u.home.join(".local/share/Trash");
+            for sub in ["files", "info", "expunged"] {
+                let p = trash.join(sub);
+                if host.path(&p).is_dir() {
+                    let bytes = size(host, &p);
+                    if bytes > 0 {
+                        items.push(PlanItem {
+                            label: p.display().to_string(),
+                            bytes,
+                        });
+                    }
+                    steps.push(Step::RemoveContents(p));
+                }
+            }
+            (format!("Empty {user}'s trash"), Risk::Caution)
+        }
+        Action::RemoveAppData { user, app_ids } => {
+            let u = find_user(host, user)?;
+            if let Some(bad) = app_ids.iter().find(|n| !valid_name(n)) {
+                bail!("invalid app id: {bad:?}");
+            }
+            let fp = flatpak::analyze(host, std::slice::from_ref(&u));
+            let installed: Vec<&str> = fp
+                .installations
+                .iter()
+                .flat_map(|i| &i.refs)
+                .filter(|r| r.kind == RefKind::App)
+                .map(|r| r.id.as_str())
+                .collect();
+            for id in app_ids {
+                if installed.contains(&id.as_str()) {
+                    bail!("{id} is installed; its data is in use");
+                }
+                let p = u.home.join(".var/app").join(id);
+                if !host.path(&p).exists() {
+                    continue;
+                }
+                items.push(PlanItem {
+                    bytes: size(host, &p),
+                    label: p.display().to_string(),
+                });
+                steps.push(Step::RemoveTree(p));
+            }
+            (
+                format!("Remove {user}'s data from uninstalled apps"),
+                Risk::Caution,
+            )
+        }
+        Action::VacuumJournal { keep_bytes } => {
+            if *keep_bytes < 64 * MIB {
+                bail!("refusing to keep less than 64 MiB of logs");
+            }
+            let journal = Path::new("/var/log/journal");
+            let current = size(host, journal);
+            if current > *keep_bytes {
+                items.push(PlanItem {
+                    label: format!(
+                        "older entries of {} (keeping the newest {})",
+                        journal.display(),
+                        crate::report::human(*keep_bytes)
+                    ),
+                    bytes: current - keep_bytes,
+                });
+                steps.push(Step::Run(vec![
+                    "journalctl".into(),
+                    format!("--vacuum-size={}M", keep_bytes / MIB),
+                ]));
+            }
+            ("Trim old system logs".into(), Risk::Safe)
+        }
+        Action::FlatpakRemoveRuntimes { installation, refs } => {
+            let users = match installation {
+                Scope::System => Vec::new(),
+                Scope::User(u) => vec![find_user(host, u)?],
+            };
+            let fp = flatpak::analyze(host, &users);
+            let inst = fp
+                .installations
+                .iter()
+                .find(|i| match installation {
+                    Scope::System => i.user.is_none(),
+                    Scope::User(u) => i.user.as_deref() == Some(u.as_str()),
+                })
+                .context("Flatpak installation not found")?;
+            let mut chosen = Vec::new();
+            for want in refs {
+                let r = inst
+                    .refs
+                    .iter()
+                    .find(|r| &r.full_ref() == want)
+                    .with_context(|| format!("{want} is not installed"))?;
+                if r.kind != RefKind::Runtime {
+                    bail!("{want} is an app; only runtimes can be removed here");
+                }
+                if !r.used_by.is_empty() {
+                    bail!(
+                        "{want} is needed by {}",
+                        r.used_by.iter().cloned().collect::<Vec<_>>().join(", ")
+                    );
+                }
+                items.push(PlanItem {
+                    label: want.clone(),
+                    bytes: r.exclusive_bytes,
+                });
+                chosen.push(want.clone());
+            }
+            if !chosen.is_empty() {
+                let mut argv = vec![
+                    "flatpak".to_string(),
+                    "uninstall".into(),
+                    match installation {
+                        Scope::System => "--system".into(),
+                        Scope::User(_) => "--user".into(),
+                    },
+                    "--noninteractive".into(),
+                    "-y".into(),
+                ];
+                argv.extend(chosen);
+                steps.push(Step::Run(argv));
+            }
+            (
+                match installation {
+                    Scope::System => "Remove unneeded app runtimes (installed for everyone)".into(),
+                    Scope::User(u) => {
+                        format!("Remove unneeded app runtimes (installed just for {u})")
+                    }
+                },
+                Risk::Caution,
+            )
+        }
+        Action::RemoveImages { owner, image_ids } => {
+            let users: Vec<User> = if owner == "root" {
+                Vec::new()
+            } else {
+                vec![find_user(host, owner)?]
+            };
+            let c = containers::analyze(host, &users);
+            let store = c
+                .stores
+                .iter()
+                .find(|s| &s.owner == owner)
+                .with_context(|| format!("no container storage for {owner}"))?;
+            let mut chosen = Vec::new();
+            for id in image_ids {
+                let img = store
+                    .images
+                    .iter()
+                    .find(|i| &i.id == id)
+                    .with_context(|| format!("no image {id}"))?;
+                if !img.used_by.is_empty() {
+                    bail!(
+                        "{} is used by {}",
+                        img.display_name(),
+                        img.used_by.join(", ")
+                    );
+                }
+                items.push(PlanItem {
+                    label: img.display_name(),
+                    bytes: img.unique_bytes,
+                });
+                chosen.push(id.clone());
+            }
+            if !chosen.is_empty() {
+                let mut argv = vec!["podman".to_string(), "rmi".into()];
+                argv.extend(chosen);
+                steps.push(Step::Run(argv));
+            }
+            (
+                format!("Remove unused container images ({owner}'s)"),
+                Risk::Caution,
+            )
+        }
+    };
+    Ok(Plan {
+        runner: action.runner(),
+        action: action.clone(),
+        title,
+        risk,
+        bytes: items.iter().map(|i| i.bytes).sum(),
+        items,
+        steps,
+    })
+}
+
+fn list_names(host: &Host, dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = fs::read_dir(host.path(dir))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+/// Check this process is allowed to run the action.
+pub fn check_runner(host: &Host, runner: &Runner) -> Result<()> {
+    let euid = rustix::process::geteuid();
+    match runner {
+        Runner::Root if !euid.is_root() => bail!("this action needs root"),
+        Runner::Root => Ok(()),
+        Runner::User(name) => {
+            let u = find_user(host, name)?;
+            if euid.as_raw() != u.uid {
+                bail!("this action must run as {name}, who owns the files");
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Re-plan the action against the current system and carry it out.
+pub fn apply(host: &Host, action: &Action) -> Result<Outcome> {
+    let plan = plan(host, action)?;
+    check_runner(host, &plan.runner)?;
+    let results = plan
+        .steps
+        .iter()
+        .map(|step| {
+            let r = run_step(host, step);
+            StepResult {
+                step: step.clone(),
+                ok: r.is_ok(),
+                message: r.err().map(|e| format!("{e:#}")),
+            }
+        })
+        .collect();
+    Ok(Outcome { plan, results })
+}
+
+fn run_step(host: &Host, step: &Step) -> Result<()> {
+    match step {
+        Step::RemoveContents(dir) => {
+            let local = host.path(dir);
+            let mut first_err = None;
+            for e in fs::read_dir(&local)?.flatten() {
+                if let Err(err) = remove_any(&e.path()) {
+                    first_err.get_or_insert(err);
+                }
+            }
+            first_err.map_or(Ok(()), |e| Err(e.into()))
+        }
+        // std's remove_dir_all doesn't follow symlinks (and is race-safe on Linux).
+        Step::RemoveTree(p) => Ok(remove_any(&host.path(p))?),
+        Step::Run(argv) => {
+            let status = Command::new(&argv[0])
+                .args(&argv[1..])
+                .status()
+                .with_context(|| format!("running {}", argv[0]))?;
+            if !status.success() {
+                bail!("{} exited with {status}", argv.join(" "));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn remove_any(p: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(p) {
+        Ok(md) if md.is_dir() => fs::remove_dir_all(p),
+        Ok(_) => fs::remove_file(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    /// A fake host root with one user (the current uid) and some files.
+    fn fake_host() -> (PathBuf, Host) {
+        let root = std::env::temp_dir().join(format!(
+            "gigamap-cleanup-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("var/home/tester");
+        fs::create_dir_all(root.join("etc")).unwrap();
+        let uid = rustix::process::geteuid().as_raw();
+        fs::write(
+            root.join("etc/passwd"),
+            format!("tester:x:{uid}:{uid}::/var/home/tester:/bin/bash\n"),
+        )
+        .unwrap();
+        for d in [
+            ".cache/pip/x",
+            ".cache/thumbnails",
+            ".local/share/Trash/files/old",
+            ".local/share/Trash/info",
+            ".var/app/org.Gone/config",
+            "Documents",
+        ] {
+            fs::create_dir_all(home.join(d)).unwrap();
+        }
+        fs::write(home.join(".cache/pip/x/a.whl"), vec![1u8; 100_000]).unwrap();
+        fs::write(home.join(".cache/loose"), b"x").unwrap();
+        fs::write(home.join(".local/share/Trash/files/old/f"), b"x").unwrap();
+        fs::write(home.join(".local/share/Trash/info/old.trashinfo"), b"x").unwrap();
+        fs::write(home.join("Documents/keep.txt"), b"precious").unwrap();
+        // A symlink inside the cache pointing at real data must not be followed.
+        symlink(home.join("Documents"), home.join(".cache/link-to-docs")).unwrap();
+        (root.clone(), Host::new(root))
+    }
+
+    fn me() -> String {
+        "tester".into()
+    }
+
+    #[test]
+    fn clear_cache_removes_entries_but_not_symlink_targets() {
+        let (root, host) = fake_host();
+        let home = root.join("var/home/tester");
+        let action = Action::ClearCache {
+            user: me(),
+            entries: None,
+        };
+        let p = plan(&host, &action).unwrap();
+        assert_eq!(p.steps.len(), 4); // link-to-docs, loose, pip, thumbnails
+        assert!(p.bytes >= 100_000);
+        let out = apply(&host, &action).unwrap();
+        assert!(out.ok(), "{:?}", out.results);
+        assert_eq!(fs::read_dir(home.join(".cache")).unwrap().count(), 0);
+        assert_eq!(
+            fs::read(home.join("Documents/keep.txt")).unwrap(),
+            b"precious"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn named_cache_entries_are_validated() {
+        let (root, host) = fake_host();
+        for bad in ["..", "../Documents", "a/b", ""] {
+            let a = Action::ClearCache {
+                user: me(),
+                entries: Some(vec![bad.into()]),
+            };
+            assert!(plan(&host, &a).is_err(), "{bad:?} accepted");
+        }
+        let a = Action::ClearCache {
+            user: me(),
+            entries: Some(vec!["pip".into(), "missing".into()]),
+        };
+        let p = plan(&host, &a).unwrap();
+        assert_eq!(p.steps.len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+}

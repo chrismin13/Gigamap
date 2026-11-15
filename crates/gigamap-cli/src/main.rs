@@ -5,6 +5,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use gigamap_core::categories::CATEGORIES;
+use gigamap_core::cleanup::{self, Plan, Runner, Step};
 use gigamap_core::containers::ContainerKind;
 use gigamap_core::host::Host;
 use gigamap_core::report::{self, FsReport, Report, ReportOptions, Severity, human};
@@ -43,6 +44,17 @@ enum Command {
         #[arg(long)]
         no_scan: bool,
     },
+    /// Free up space: list what can be cleaned, preview it, or do it
+    Clean {
+        /// What to clean (run without one to list)
+        kind: Option<String>,
+        /// Actually remove things (asks first)
+        #[arg(long)]
+        apply: bool,
+        /// Don't ask for confirmation
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Serve privileged requests on stdin/stdout (started by the app via pkexec)
     #[command(hide = true)]
     Worker,
@@ -63,6 +75,7 @@ fn main() -> Result<()> {
         elevate: cli.root && !report::running_as_root(),
     };
     match cli.command {
+        Command::Clean { kind, apply, yes } => clean(kind, apply, yes)?,
         Command::Worker => {
             worker::serve(std::io::stdin().lock(), std::io::stdout())?;
         }
@@ -165,30 +178,28 @@ fn print_report(r: &Report) {
 
     if !r.suggestions.is_empty() {
         let total: u64 = r.suggestions.iter().map(|s| s.bytes).sum();
-        println!(
-            "Could be freed  (up to {}, nothing is deleted)",
-            human(total)
-        );
+        println!("Could be freed: up to {}", human(total));
         print_suggestions(&r.suggestions, false);
-        println!("  Details: gigamap inspect <category>");
+        println!("  {RISK_LEGEND}");
+        println!("  Nothing has been deleted. See details with `gigamap clean <kind>`.");
         println!();
     }
 
     if let Some(deps) = &r.deployments {
-        println!("OS deployments");
+        println!("System versions");
         for d in deps {
             let mut tags = Vec::new();
             if d.booted {
-                tags.push("booted");
+                tags.push("running now");
             }
             if d.staged {
-                tags.push("staged, applies on reboot");
+                tags.push("update ready, applies when you restart");
             }
             if d.pinned {
-                tags.push("pinned");
+                tags.push("kept permanently (pinned)");
             }
             if !d.booted && !d.staged {
-                tags.push("rollback");
+                tags.push("previous version, kept so you can go back");
             }
             println!(
                 "  {} {}  [{}]",
@@ -200,14 +211,17 @@ fn print_report(r: &Report) {
                 println!("      {img}");
             }
             if !d.layered_packages.is_empty() {
-                println!("      {} layered packages", d.layered_packages.len());
+                println!(
+                    "      plus {} packages you added (layered)",
+                    d.layered_packages.len()
+                );
             }
         }
         println!();
     }
 
     if !r.other_volumes.is_empty() {
-        println!("Other volumes");
+        println!("Other partitions");
         for v in &r.other_volumes {
             println!(
                 "  {:<12} {:<5} {:>10} of {:>10}  {}",
@@ -222,19 +236,18 @@ fn print_report(r: &Report) {
     }
 
     if !r.privileged {
-        println!("Tip: add --root to see every folder and measure exact sizes.");
+        println!("Tip: add --root (asks for your password) to see everything and get exact sizes.");
     }
 }
 
 fn print_fs(f: &FsReport) {
     let name = f.fs.label.as_deref().unwrap_or(&f.fs.uuid);
-    println!("Disk {name}  (btrfs on {})", f.fs.devices.join(", "));
+    println!("Disk \"{name}\"");
     println!(
-        "  {} used of {}  ·  ≈ {} free  ·  {} unallocated",
+        "  {} used of {}  ·  about {} free",
         human(f.used),
         human(f.size),
         human(f.free_estimate),
-        human(f.unallocated)
     );
     println!("  {}", bar(f.used, f.size));
     println!();
@@ -242,15 +255,15 @@ fn print_fs(f: &FsReport) {
     if let Some(b) = &f.breakdown {
         let exact = f.sampled.is_some();
         if exact {
-            println!("  Where it goes{:>51}", "deleting it frees");
+            println!("  What's using it{:>49}", "if deleted, frees");
         } else {
-            println!("  Where it goes");
+            println!("  What's using it");
         }
         for c in b.categories.iter().filter(|c| c.bytes >= 1 << 20) {
             let note = match c.exclusive_bytes {
                 Some(e) => format!("  {:>10}", human(e)),
                 None if c.unreadable_dirs > 0 => {
-                    format!("  (+{} unreadable folders)", c.unreadable_dirs)
+                    format!("  (+{} folders need --root)", c.unreadable_dirs)
                 }
                 None => String::new(),
             };
@@ -261,12 +274,7 @@ fn print_fs(f: &FsReport) {
                 bar(c.bytes, f.used)
             );
         }
-        let copies = f.fs.metadata.ratio().round() as u64;
-        let meta_label = if copies > 1 {
-            format!("Filesystem metadata (×{copies})")
-        } else {
-            "Filesystem metadata".to_string()
-        };
+        let meta_label = "Records of your files";
         println!(
             "    {:<30} {:>10}  {}",
             meta_label,
@@ -277,63 +285,75 @@ fn print_fs(f: &FsReport) {
             if b.unaccounted.unsigned_abs() >= 1 << 20 {
                 println!(
                     "    {:<30} {:>10}",
-                    "Unresolved",
+                    "Deleted, but still in use",
                     human(b.unaccounted.unsigned_abs())
                 );
             }
         } else if b.unaccounted > 0 {
             println!(
                 "    {:<30} {:>10}  {}",
-                "Not found by scan",
+                "Couldn't look into",
                 human(b.unaccounted as u64),
                 bar(b.unaccounted as u64, f.used)
             );
         } else if b.unaccounted < 0 {
             println!(
-                "    {:<30} {:>10}  (shared or compressed, counted twice above)",
-                "Overlap",
+                "    {:<30} {:>10}  (stored once but counted twice above)",
+                "Overcounted",
                 format!("−{}", human((-b.unaccounted) as u64)),
             );
         }
-        println!(
-            "    scanned {} files in {:.1}s",
-            b.scan.files,
-            b.scan.elapsed.as_secs_f64()
+        println!();
+        note(
+            "\"Records of your files\" is how btrfs keeps track of where everything is \
+             (stored twice for safety).",
         );
+        if exact {
+            note(
+                "\"If deleted, frees\" is smaller than the size when some of the data is \
+                 shared with something else, such as a snapshot.",
+            );
+        }
+        print!("    Checked {} files", b.scan.files);
         if let Some(s) = &f.sampled {
             let worst = s.categories.iter().map(|c| c.margin).max().unwrap_or(0);
             println!(
-                "    measured {} samples in {:.1}s (sizes ±{} at most)",
-                s.samples,
-                s.elapsed.as_secs_f64(),
-                human(worst)
+                "; sizes measured exactly (to within {}) in {:.1}s.",
+                human(worst),
+                b.scan.elapsed.as_secs_f64() + s.elapsed.as_secs_f64()
             );
-        } else if let Some(e) = &f.sample_error {
-            println!("    exact measurement unavailable: {e}");
+        } else {
+            println!(" in {:.1}s.", b.scan.elapsed.as_secs_f64());
+            if let Some(e) = f.sample_error.as_ref().filter(|e| *e != "needs root") {
+                println!("    Exact sizes unavailable: {e}");
+            }
         }
         println!();
     }
 
     if let Some(s) = &f.sampled {
-        println!("  Subvolumes{:>45}  {:>10}", "share", "frees");
+        println!("  Storage areas{:>42}  {:>10}", "size", "frees");
         for v in s.subvolumes.iter().filter(|v| v.bytes >= 1 << 20) {
-            let at = match &v.mounted_at {
+            let label = match &v.mounted_at {
                 Some(m) => m.display().to_string(),
-                None => "not mounted".to_string(),
+                None => format!("hidden: {}", v.path.display()),
             };
             println!(
-                "    {:<24} {:<20} {:>10}  {:>10}",
-                short(&v.path.display().to_string(), 24),
-                short(&at, 20),
+                "    {:<44} {:>10}  {:>10}",
+                short(&label, 44),
                 human(v.bytes),
                 human(v.exclusive_bytes)
             );
         }
+        note(
+            "Btrfs splits the disk into areas (subvolumes) that share its space. \
+             Snapshots are areas too.",
+        );
         println!();
     }
 
     if !f.findings.is_empty() {
-        println!("  Health");
+        println!("  Worth knowing");
         for x in &f.findings {
             let icon = match x.severity {
                 Severity::Warning => "⚠",
@@ -345,6 +365,13 @@ fn print_fs(f: &FsReport) {
             }
         }
         println!();
+    }
+}
+
+/// An indented, wrapped explanation line.
+fn note(text: &str) {
+    for line in wrap(text, 72) {
+        println!("    {line}");
     }
 }
 
@@ -364,10 +391,13 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+const RISK_LEGEND: &str =
+    "safe = nothing you'd miss · review = check the list first, it can't be undone";
+
 fn risk_label(r: Risk) -> &'static str {
     match r {
-        Risk::Safe => "safe   ",
-        Risk::Caution => "caution",
+        Risk::Safe => "safe  ",
+        Risk::Caution => "review",
     }
 }
 
@@ -411,7 +441,7 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
         .filter(|c| c.id == id)
         .map(|c| c.bytes)
         .sum();
-    println!("{}  {}", cat.name, human(total));
+    println!("{}: {}", cat.name, human(total));
     println!("  {}", cat.description);
     println!();
 
@@ -431,17 +461,20 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
         .collect();
     if !folders.is_empty() {
         let limit = if all { usize::MAX } else { 15 };
-        println!("  Largest folders");
+        println!("  Biggest folders");
         for f in folders.iter().take(limit) {
             let label = if f.loose_files {
-                format!("{} (files directly here)", f.path.display())
+                format!("{} (files directly in it)", f.path.display())
             } else {
                 f.path.display().to_string()
             };
             println!("    {:>10}  {}", human(f.bytes), label);
         }
         if folders.len() > limit {
-            println!("    … {} more (--all)", folders.len() - limit);
+            println!(
+                "    … and {} more (show all with --all)",
+                folders.len() - limit
+            );
         }
         println!();
     }
@@ -467,7 +500,7 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
     }
 
     if !r.privileged {
-        println!("Tip: add --root for complete numbers.");
+        println!("Tip: add --root (asks for your password) for complete numbers.");
     }
 }
 
@@ -484,25 +517,28 @@ fn print_flatpak(r: &Report) {
             .iter()
             .filter(|x| x.kind == gigamap_core::flatpak::RefKind::Runtime)
             .collect();
+        let whose = match &inst.user {
+            None => "Installed for everyone".to_string(),
+            Some(u) => format!("Installed just for {u}"),
+        };
         println!(
-            "  Installation: {}  ({} apps, {} runtimes)",
-            inst.name,
+            "  {whose}: {} apps, {} runtimes",
             apps.len(),
             runtimes.len()
         );
         println!(
-            "    {:<52} {:>10} {:>10}  used by",
-            "Runtime", "size", "own"
+            "    {:<52} {:>10} {:>10}  needed by",
+            "Runtimes (shared parts apps need)", "size", "frees"
         );
         for x in runtimes.iter().filter(|x| x.bytes >= 1 << 20) {
             let users = if x.used_by.is_empty() {
-                "nothing".to_string()
+                "no app".to_string()
             } else if x.used_by.len() <= 2 {
                 x.used_by.iter().cloned().collect::<Vec<_>>().join(", ")
             } else {
                 format!("{} apps", x.used_by.len())
             };
-            let pin = if x.pinned { " (pinned)" } else { "" };
+            let pin = if x.pinned { " (kept on purpose)" } else { "" };
             println!(
                 "    {:<52} {:>10} {:>10}  {users}{pin}",
                 short(&format!("{}//{}", x.id, x.branch), 52),
@@ -511,7 +547,7 @@ fn print_flatpak(r: &Report) {
             );
         }
         println!();
-        println!("    {:<52} {:>10} {:>10}", "Largest apps", "size", "own");
+        println!("    {:<52} {:>10} {:>10}", "Biggest apps", "size", "frees");
         for x in apps.iter().take(10) {
             println!(
                 "    {:<52} {:>10} {:>10}",
@@ -523,7 +559,8 @@ fn print_flatpak(r: &Report) {
         println!();
     }
     println!(
-        "  \"own\" is what removing it would free: files not shared with other apps or runtimes."
+        "  \"Frees\" is what removing it would free up. It's smaller than the size because \
+         apps and runtimes share identical files."
     );
     println!();
 }
@@ -538,13 +575,13 @@ fn print_containers(r: &Report) {
         let partial = if s.complete {
             ""
         } else {
-            "  (incomplete: run as root)"
+            "  (some sizes need --root)"
         };
-        println!("  Store: {}  {}{partial}", s.owner, human(s.bytes));
+        println!("  {}'s containers: {}{partial}", s.owner, human(s.bytes));
         if !s.containers.is_empty() {
             println!(
                 "    {:<28} {:<10} {:>10}  image",
-                "Container", "kind", "size"
+                "Container", "type", "size"
             );
             for x in &s.containers {
                 let kind = match x.kind {
@@ -558,7 +595,7 @@ fn print_containers(r: &Report) {
                     kind,
                     match (x.complete, x.bytes) {
                         (true, b) => human(b),
-                        (false, 0) => "needs root".into(),
+                        (false, 0) => "needs --root".into(),
                         (false, b) => format!("≥ {}", human(b)),
                     },
                     x.image.as_deref().unwrap_or("?")
@@ -567,7 +604,10 @@ fn print_containers(r: &Report) {
             println!();
         }
         if !s.images.is_empty() {
-            println!("    {:<44} {:>10} {:>10}  used by", "Image", "size", "own");
+            println!(
+                "    {:<44} {:>10} {:>10}  used by",
+                "Images (templates containers start from)", "size", "frees"
+            );
             for i in &s.images {
                 let used = if i.used_by.is_empty() {
                     "nothing".to_string()
@@ -585,7 +625,7 @@ fn print_containers(r: &Report) {
         }
     }
     println!(
-        "  Distroboxes and toolboxes are your environments, so they're never suggested for cleanup."
+        "  Containers hold whatever you installed in them, so Gigamap never suggests deleting them."
     );
     println!();
 }
@@ -597,17 +637,177 @@ fn print_os(r: &Report) {
             "  {} {}{}{}",
             if d.booted { "●" } else { "○" },
             d.version.as_deref().unwrap_or(&d.id),
-            if d.pinned { "  (pinned)" } else { "" },
-            if d.staged { "  (staged)" } else { "" },
+            if d.pinned { "  (kept permanently)" } else { "" },
+            if d.staged {
+                "  (update ready, applies on restart)"
+            } else {
+                ""
+            },
         );
         if let Some(img) = &d.image {
             println!("      {img}");
         }
         if !d.layered_packages.is_empty() {
+            println!("      Packages you added on top (layered):");
             for line in wrap(&d.layered_packages.join(" "), 66) {
                 println!("      {line}");
             }
         }
     }
     println!();
+}
+
+fn current_user() -> Option<String> {
+    let uid = gigamap_core::users::current_uid();
+    gigamap_core::users::users(&Host::default())
+        .into_iter()
+        .find(|u| u.uid == uid)
+        .map(|u| u.name)
+}
+
+fn print_plan(p: &Plan) {
+    let who = match &p.runner {
+        Runner::Root => ", needs your password",
+        Runner::User(_) => "",
+    };
+    println!(
+        "  [{}] {}  (frees about {}{who})",
+        risk_label(p.risk).trim_end(),
+        p.title,
+        human(p.bytes)
+    );
+    let mut items: Vec<_> = p.items.iter().filter(|i| i.bytes > 0).collect();
+    items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    const SHOW: usize = 10;
+    for i in items.iter().take(SHOW) {
+        println!("      {:>10}  {}", human(i.bytes), i.label);
+    }
+    if items.len() > SHOW {
+        let rest: u64 = items[SHOW..].iter().map(|i| i.bytes).sum();
+        println!(
+            "      {:>10}  … and {} smaller items",
+            human(rest),
+            items.len() - SHOW
+        );
+    }
+    for st in &p.steps {
+        match st {
+            Step::Run(argv) => println!("      runs: {}", argv.join(" ")),
+            Step::RemoveContents(d) => println!("      empties: {}", d.display()),
+            Step::RemoveTree(_) => {}
+        }
+    }
+    if p.steps.is_empty() {
+        println!("      nothing to do");
+    }
+}
+
+fn clean(kind: Option<String>, apply: bool, yes: bool) -> Result<()> {
+    // Suggestions come from a normal (unprivileged) scan; exactness isn't
+    // needed to decide what to clean, and every action re-checks itself.
+    let report = build_report(
+        true,
+        How {
+            sample_secs: None,
+            elevate: false,
+        },
+    )?;
+    let Some(kind) = kind else {
+        if report.suggestions.is_empty() {
+            println!("Nothing worth cleaning up right now.");
+            return Ok(());
+        }
+        println!("What can be freed (see details with `gigamap clean <kind>`):");
+        for x in &report.suggestions {
+            println!(
+                "  {:<24} [{}] {:<42} {:>10}",
+                x.kind,
+                risk_label(x.risk),
+                x.title,
+                human(x.bytes)
+            );
+        }
+        return Ok(());
+    };
+    let Some(sugg) = report.suggestions.iter().find(|x| x.kind == kind) else {
+        anyhow::bail!("nothing to clean for '{kind}'; run `gigamap clean` to list");
+    };
+
+    let me = current_user();
+    let is_root = report::running_as_root();
+    let host = Host::default();
+    let mut runnable = Vec::new();
+    println!("{}", sugg.title);
+    for line in wrap(&sugg.detail, 74) {
+        println!("  {line}");
+    }
+    println!();
+    for a in &sugg.actions {
+        let ok_here = match a.runner() {
+            Runner::Root => true, // locally if root, else via the worker
+            Runner::User(u) => me.as_deref() == Some(u.as_str()),
+        };
+        match cleanup::plan(&host, a) {
+            Ok(p) => {
+                print_plan(&p);
+                if ok_here {
+                    runnable.push(p);
+                } else if let Runner::User(u) = &p.runner {
+                    println!("      skipped: these are {u}'s files; {u} can clean them");
+                }
+            }
+            Err(e) => println!("  can't prepare this step: {e:#}"),
+        }
+        println!();
+    }
+    let total: u64 = runnable.iter().map(|p| p.bytes).sum();
+    if !apply {
+        println!(
+            "Nothing has been deleted. Add --apply to free about {}.",
+            human(total)
+        );
+        return Ok(());
+    }
+    if runnable.iter().all(|p| p.steps.is_empty()) {
+        println!("Nothing to do.");
+        return Ok(());
+    }
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            anyhow::bail!("not deleting anything without confirmation; add --yes to confirm");
+        }
+        eprint!("Delete the above to free about {}? [y/N] ", human(total));
+        let mut answer = String::new();
+        std::io::stdin().read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            println!("Cancelled.");
+            return Ok(());
+        }
+    }
+
+    let mut worker: Option<Worker> = None;
+    for p in runnable.iter().filter(|p| !p.steps.is_empty()) {
+        let outcome = if p.runner == Runner::Root && !is_root {
+            if worker.is_none() {
+                let exe = std::env::current_exe().context("finding own executable")?;
+                worker = Some(Worker::spawn(&exe, Launcher::Pkexec)?);
+            }
+            worker.as_mut().expect("just set").apply(&p.action)
+        } else {
+            cleanup::apply(&host, &p.action)
+        };
+        match outcome {
+            Ok(o) => {
+                for r in &o.results {
+                    if let Some(m) = &r.message {
+                        println!("  ✗ {m}");
+                    }
+                }
+                let mark = if o.ok() { "✓" } else { "⚠" };
+                println!("{mark} {}", o.plan.title);
+            }
+            Err(e) => println!("✗ {}: {e:#}", p.title),
+        }
+    }
+    Ok(())
 }

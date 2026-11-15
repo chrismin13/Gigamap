@@ -3,8 +3,9 @@
 # sampler's numbers against ground truth. Needs root. Everything lives in
 # <workdir>; nothing else on the system is touched.
 #
-#   sudo tests/btrfs-fixture.sh up   <workdir>
-#   sudo tests/btrfs-fixture.sh down <workdir>
+#   sudo tests/btrfs-fixture.sh up    <workdir>
+#   sudo tests/btrfs-fixture.sh down  <workdir>
+#   sudo tests/btrfs-fixture.sh check <workdir>   # up, verify gigamap, down
 #
 # Layout (only `home` and `logs` are mounted, like a real system where
 # snapshots aren't):
@@ -18,13 +19,12 @@
 # size (compsize), snapshot-only data ≈300M.
 set -euo pipefail
 
-cmd=${1:?up|down}
+cmd=${1:?up|down|check}
 dir=$(realpath -m "${2:?workdir}")
 img=$dir/fs.img
 top=$dir/top
 
-case $cmd in
-up)
+up() {
     mkdir -p "$dir" "$top" "$dir/home" "$dir/logs"
     truncate -s 3G "$img"
     mkfs.btrfs -q -L gigamap-fixture "$img"
@@ -48,14 +48,49 @@ up)
     btrfs filesystem sync "$dir/home"
     echo "fixture up on $loop"
     compsize -x "$dir/logs" 2>/dev/null | sed -n 's/^TOTAL/logs on disk:/p' || true
-    ;;
-down)
+}
+
+down() {
     umount "$dir/home" "$dir/logs" 2>/dev/null || true
     losetup -j "$img" -O NAME -n | while read -r l; do losetup -d "$l"; done
     rm -rf "$dir"
-    ;;
+}
+
+check() {
+    local bin=${GIGAMAP:-$(dirname "$0")/../target/release/gigamap}
+    up
+    trap down EXIT
+    "$bin" report --json --sample-secs 3 | python3 -I -c '
+import json, sys
+MIB = 1 << 20
+r = json.load(sys.stdin)
+fs = next(f for f in r["filesystems"] if f["fs"]["label"] == "gigamap-fixture")
+s = fs["sampled"]
+assert s, "no exact measurement (run as root): %s" % fs["sample_error"]
+sub = {v["path"]: v for v in s["subvolumes"]}
+cat = {c["id"]: c for c in s["categories"]}
+def near(v, mib, name):
+    ok = abs(v / MIB - mib) <= mib * 0.05
+    print("%-4s %-28s %8.1f MiB (expected ~%d)" % ("ok" if ok else "FAIL", name, v / MIB, mib))
+    return ok
+checks = [
+    sub["/snapshots/home-1"]["mounted_at"] is None,
+    near(sub["/snapshots/home-1"]["exclusive_bytes"], 300, "snapshot frees"),
+    near(sub["/home"]["exclusive_bytes"], 100, "home frees"),
+    sub["/logs"]["bytes"] < 30 * MIB,
+    near(cat["snapshots"]["bytes"], 300, "snapshot-only data"),
+]
+print("logs on disk: %.1f MiB (compressed from 400)" % (sub["/logs"]["bytes"] / MIB))
+sys.exit(0 if all(checks) else 1)
+'
+}
+
+case $cmd in
+up) up ;;
+down) down ;;
+check) check ;;
 *)
-    echo "usage: $0 up|down <workdir>" >&2
+    echo "usage: $0 up|down|check <workdir>" >&2
     exit 2
     ;;
 esac

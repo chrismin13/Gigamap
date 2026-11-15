@@ -16,6 +16,10 @@ pub struct User {
     pub home: PathBuf,
 }
 
+pub fn current_uid() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
 /// root plus regular users (uid 1000–59999) whose home folder exists.
 pub fn users(host: &Host) -> Vec<User> {
     let Ok(passwd) = fs::read_to_string(host.path(Path::new("/etc/passwd"))) else {

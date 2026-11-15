@@ -20,12 +20,13 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::cleanup::{self, Action, Outcome, Plan, Runner};
 use crate::host::Host;
 use crate::report::{self, Report, ReportOptions};
 use crate::sample::SampleOptions;
 
 /// Bump when requests or responses change incompatibly.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -35,6 +36,11 @@ pub enum Request {
         scan: bool,
         sample_secs: Option<f64>,
     },
+    /// Dry run: what the action would do right now.
+    Plan { action: Action },
+    /// Re-plan and carry out a system-wide (root) action. Actions on a
+    /// user's files are refused here; the app runs those as the user.
+    Apply { action: Action },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -52,6 +58,12 @@ pub enum Response {
     },
     Report {
         report: Box<Report>,
+    },
+    Plan {
+        plan: Plan,
+    },
+    Applied {
+        outcome: Outcome,
     },
     Error {
         message: String,
@@ -88,6 +100,27 @@ pub fn serve(input: impl BufRead, output: impl Write + Send) -> Result<()> {
             }
         };
         match req {
+            Request::Plan { action } => match cleanup::plan(&Host::default(), &action) {
+                Ok(plan) => send(&Response::Plan { plan })?,
+                Err(e) => send(&Response::Error {
+                    message: format!("{e:#}"),
+                })?,
+            },
+            Request::Apply { action } => {
+                let result = if action.runner() == Runner::Root {
+                    cleanup::apply(&Host::default(), &action)
+                } else {
+                    Err(anyhow::anyhow!(
+                        "the worker only applies system-wide actions; run this one as the user"
+                    ))
+                };
+                match result {
+                    Ok(outcome) => send(&Response::Applied { outcome })?,
+                    Err(e) => send(&Response::Error {
+                        message: format!("{e:#}"),
+                    })?,
+                }
+            }
             Request::Report { scan, sample_secs } => {
                 let opts = ReportOptions {
                     scan,
@@ -216,8 +249,30 @@ impl Worker {
                 Response::Progress { files } => on_progress(files),
                 Response::Report { report } => return Ok(*report),
                 Response::Error { message } => bail!("worker: {message}"),
-                Response::Ready { .. } => bail!("unexpected Ready from worker"),
+                other => bail!("unexpected reply from worker: {other:?}"),
             }
+        }
+    }
+
+    pub fn plan(&mut self, action: &Action) -> Result<Plan> {
+        self.send(&Request::Plan {
+            action: action.clone(),
+        })?;
+        match self.recv()? {
+            Response::Plan { plan } => Ok(plan),
+            Response::Error { message } => bail!("worker: {message}"),
+            other => bail!("unexpected reply from worker: {other:?}"),
+        }
+    }
+
+    pub fn apply(&mut self, action: &Action) -> Result<Outcome> {
+        self.send(&Request::Apply {
+            action: action.clone(),
+        })?;
+        match self.recv()? {
+            Response::Applied { outcome } => Ok(outcome),
+            Response::Error { message } => bail!("worker: {message}"),
+            other => bail!("unexpected reply from worker: {other:?}"),
         }
     }
 }
@@ -235,37 +290,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn serve_rejects_garbage_and_exits_on_eof() {
-        let input = b"not json\n\n" as &[u8];
+    fn worker_refuses_to_apply_user_actions() {
+        let req = serde_json::to_string(&Request::Apply {
+            action: Action::EmptyTrash {
+                user: "someone".into(),
+            },
+        })
+        .unwrap();
         let mut out = Vec::new();
-        serve(input, &mut out).unwrap();
-        let lines: Vec<Response> = String::from_utf8(out)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert!(matches!(
-            lines[0],
-            Response::Ready {
-                protocol: PROTOCOL,
-                ..
-            }
-        ));
-        assert!(matches!(lines[1], Response::Error { .. }));
-        assert_eq!(lines.len(), 2);
-    }
-
-    #[test]
-    fn requests_round_trip() {
-        let r = Request::Report {
-            scan: true,
-            sample_secs: Some(2.0),
-        };
-        let s = serde_json::to_string(&r).unwrap();
-        assert_eq!(s, r#"{"type":"report","scan":true,"sample_secs":2.0}"#);
-        assert!(matches!(
-            serde_json::from_str::<Request>(&s).unwrap(),
-            Request::Report { scan: true, .. }
-        ));
+        serve(format!("{req}\n").as_bytes(), &mut out).unwrap();
+        let last: Response =
+            serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
+        match last {
+            Response::Error { message } => assert!(message.contains("run this one as the user")),
+            other => panic!("expected refusal, got {other:?}"),
+        }
     }
 }

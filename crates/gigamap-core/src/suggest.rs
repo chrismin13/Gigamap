@@ -1,14 +1,16 @@
-//! "Could be freed" suggestions. Nothing here deletes anything; each
-//! suggestion names what it would remove and how risky that is. Cleanup
-//! actions will hang off `kind` later.
+//! "Could be freed" suggestions. Nothing here deletes anything: each
+//! suggestion says what it would remove, how risky that is, and which
+//! cleanup actions (one per user or installation) would carry it out.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::cleanup::{Action, Scope};
 use crate::containers::ContainersReport;
-use crate::flatpak::FlatpakReport;
+use crate::flatpak::{FlatpakRef, FlatpakReport, Installation};
 use crate::scan::FolderUsage;
+use crate::users::User;
 
 const MIB: u64 = 1 << 20;
 
@@ -23,7 +25,7 @@ pub enum Risk {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Suggestion {
-    /// Stable identifier for the kind of cleanup (future action id).
+    /// Stable identifier for the kind of cleanup (`gigamap clean <kind>`).
     pub kind: String,
     pub title: String,
     pub detail: String,
@@ -32,9 +34,12 @@ pub struct Suggestion {
     pub bytes: u64,
     /// What would be removed (refs, paths, image names…).
     pub items: Vec<String>,
+    /// Actions that carry it out, one per user/installation/store.
+    pub actions: Vec<Action>,
 }
 
 pub fn suggestions(
+    users: &[User],
     flatpak: &FlatpakReport,
     containers: &ContainersReport,
     folders: &[FolderUsage],
@@ -42,83 +47,128 @@ pub fn suggestions(
     let mut out = Vec::new();
     flatpak_suggestions(flatpak, &mut out);
     container_suggestions(containers, &mut out);
-    folder_suggestions(folders, &mut out);
-    out.retain(|s| s.bytes >= MIB);
+    folder_suggestions(users, folders, &mut out);
+    out.retain(|s| s.bytes >= MIB && !s.actions.is_empty());
     out.sort_by(|a, b| a.risk.cmp(&b.risk).then(b.bytes.cmp(&a.bytes)));
     out
 }
 
-fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
-    let unused: Vec<_> = f
-        .installations
-        .iter()
-        .flat_map(|i| i.refs.iter().map(move |r| (i, r)))
-        .filter(|(_, r)| r.is_unused())
-        .collect();
+fn scope_of(i: &Installation) -> Scope {
+    match &i.user {
+        None => Scope::System,
+        Some(u) => Scope::User(u.clone()),
+    }
+}
 
-    let (pinned, unpinned): (Vec<_>, Vec<_>) = unused.into_iter().partition(|(_, r)| r.pinned);
-    if !unpinned.is_empty() {
-        out.push(Suggestion {
-            kind: "flatpak-unused".into(),
-            title: format!("{} Flatpak runtimes no app uses", unpinned.len()),
-            detail: "Left behind after apps were removed or updated to a newer runtime. \
-                     Same as `flatpak uninstall --unused`."
-                .into(),
-            risk: Risk::Safe,
-            bytes: unpinned.iter().map(|(_, r)| r.exclusive_bytes).sum(),
-            items: unpinned
-                .iter()
-                .map(|(i, r)| format!("{} ({})", r.full_ref(), i.name))
-                .collect(),
-        });
+/// Group runtimes by installation into one removal action each.
+fn runtime_actions(refs: &[(&Installation, &FlatpakRef)]) -> Vec<Action> {
+    let mut actions: Vec<Action> = Vec::new();
+    for (inst, r) in refs {
+        let scope = scope_of(inst);
+        match actions.iter_mut().find(|a| {
+            matches!(a, Action::FlatpakRemoveRuntimes { installation, .. } if *installation == scope)
+        }) {
+            Some(Action::FlatpakRemoveRuntimes { refs, .. }) => refs.push(r.full_ref()),
+            _ => actions.push(Action::FlatpakRemoveRuntimes {
+                installation: scope,
+                refs: vec![r.full_ref()],
+            }),
+        }
     }
-    if !pinned.is_empty() {
-        out.push(Suggestion {
-            kind: "flatpak-pinned-unused".into(),
-            title: format!("{} pinned Flatpak runtimes no app uses", pinned.len()),
-            detail: "Flatpak pins runtimes that were installed directly (by you or your \
-                     distro's setup), so `flatpak uninstall --unused` never removes them, \
-                     even though no installed app needs them."
-                .into(),
-            risk: Risk::Caution,
-            bytes: pinned.iter().map(|(_, r)| r.exclusive_bytes).sum(),
-            items: pinned
-                .iter()
-                .map(|(i, r)| format!("{} ({})", r.full_ref(), i.name))
-                .collect(),
-        });
+    actions
+}
+
+fn runtime_suggestion(
+    kind: &str,
+    title: String,
+    detail: &str,
+    risk: Risk,
+    refs: &[(&Installation, &FlatpakRef)],
+) -> Suggestion {
+    Suggestion {
+        kind: kind.into(),
+        title,
+        detail: detail.into(),
+        risk,
+        bytes: refs.iter().map(|(_, r)| r.exclusive_bytes).sum(),
+        items: refs
+            .iter()
+            .map(|(i, r)| format!("{} ({})", r.full_ref(), i.name))
+            .collect(),
+        actions: runtime_actions(refs),
     }
-    let sdks: Vec<_> = f
+}
+
+fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
+    let all: Vec<(&Installation, &FlatpakRef)> = f
         .installations
         .iter()
         .flat_map(|i| i.refs.iter().map(move |r| (i, r)))
-        .filter(|(_, r)| r.is_sdk_only())
         .collect();
-    if !sdks.is_empty() {
-        out.push(Suggestion {
-            kind: "flatpak-sdks".into(),
-            title: format!("{} Flatpak SDKs apps don't need to run", sdks.len()),
-            detail: "Development kits for building apps. Installed apps list them, so \
-                     Flatpak keeps them, but apps run without them. Remove them unless you \
-                     build Flatpaks."
-                .into(),
-            risk: Risk::Caution,
-            bytes: sdks.iter().map(|(_, r)| r.exclusive_bytes).sum(),
-            items: sdks
-                .iter()
-                .map(|(i, r)| format!("{} ({})", r.full_ref(), i.name))
-                .collect(),
-        });
+    let pick = |pred: &dyn Fn(&FlatpakRef) -> bool| -> Vec<(&Installation, &FlatpakRef)> {
+        all.iter().filter(|(_, r)| pred(r)).copied().collect()
+    };
+
+    let unpinned = pick(&|r| r.is_unused() && !r.pinned);
+    if !unpinned.is_empty() {
+        out.push(runtime_suggestion(
+            "flatpak-unused",
+            format!("{} leftover app runtimes", unpinned.len()),
+            "Runtimes are shared parts that apps need to run. These were left behind when \
+             apps were removed or updated, and nothing uses them anymore. (Same as \
+             `flatpak uninstall --unused`.)",
+            Risk::Safe,
+            &unpinned,
+        ));
     }
+    let pinned = pick(&|r| r.is_unused() && r.pinned);
+    if !pinned.is_empty() {
+        out.push(runtime_suggestion(
+            "flatpak-pinned-unused",
+            format!("{} app runtimes kept on purpose but unused", pinned.len()),
+            "Runtimes are shared parts that apps need to run. These were installed on \
+             purpose, by you or your system's setup, so Flatpak never removes them by \
+             itself (they're \"pinned\"). None of your apps use them right now.",
+            Risk::Caution,
+            &pinned,
+        ));
+    }
+    let sdks = pick(&|r| r.is_sdk_only());
+    if !sdks.is_empty() {
+        out.push(runtime_suggestion(
+            "flatpak-sdks",
+            format!("{} developer kits your apps don't need", sdks.len()),
+            "Developer kits (SDKs) are for building apps, not running them. Some apps list \
+             one, so Flatpak keeps it, but your apps work fine without it. Keep them only \
+             if you build Flatpak apps yourself.",
+            Risk::Caution,
+            &sdks,
+        ));
+    }
+
     if !f.leftover_data.is_empty() {
+        let mut actions: Vec<Action> = Vec::new();
+        for l in &f.leftover_data {
+            match actions
+                .iter_mut()
+                .find(|a| matches!(a, Action::RemoveAppData { user, .. } if *user == l.user))
+            {
+                Some(Action::RemoveAppData { app_ids, .. }) => app_ids.push(l.app_id.clone()),
+                _ => actions.push(Action::RemoveAppData {
+                    user: l.user.clone(),
+                    app_ids: vec![l.app_id.clone()],
+                }),
+            }
+        }
         out.push(Suggestion {
             kind: "flatpak-leftover-data".into(),
             title: format!(
-                "Data from {} uninstalled Flatpak apps",
+                "Data from {} apps you've uninstalled",
                 f.leftover_data.len()
             ),
-            detail: "Settings and files in ~/.var/app for apps that are no longer installed. \
-                     Reinstalling an app would have picked these up again."
+            detail: "Settings and files kept by apps that are no longer installed. If you \
+                     reinstalled one, it would pick up where it left off; removing this \
+                     means it would start fresh."
                 .into(),
             risk: Risk::Caution,
             bytes: f.leftover_data.iter().map(|l| l.bytes).sum(),
@@ -127,95 +177,127 @@ fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
                 .iter()
                 .map(|l| l.path.display().to_string())
                 .collect(),
+            actions,
         });
     }
 }
 
 fn container_suggestions(c: &ContainersReport, out: &mut Vec<Suggestion>) {
-    let unused: Vec<_> = c
-        .stores
-        .iter()
-        .flat_map(|s| s.images.iter().map(move |i| (s, i)))
-        .filter(|(_, i)| i.used_by.is_empty())
-        .collect();
-    let (dangling, named): (Vec<_>, Vec<_>) =
-        unused.into_iter().partition(|(_, i)| i.names.is_empty());
-    if !dangling.is_empty() {
-        out.push(Suggestion {
-            kind: "container-dangling-images".into(),
-            title: format!("{} untagged container images", dangling.len()),
-            detail: "Old image versions replaced by newer pulls and not used by any \
-                     container. Same as `podman image prune`."
-                .into(),
-            risk: Risk::Safe,
-            bytes: dangling.iter().map(|(_, i)| i.unique_bytes).sum(),
-            items: dangling
+    for (kind, dangling) in [
+        ("container-dangling-images", true),
+        ("container-unused-images", false),
+    ] {
+        let mut bytes = 0;
+        let mut items = Vec::new();
+        let mut actions = Vec::new();
+        for s in &c.stores {
+            let imgs: Vec<_> = s
+                .images
                 .iter()
-                .map(|(s, i)| format!("{} ({})", i.display_name(), s.owner))
-                .collect(),
-        });
-    }
-    if !named.is_empty() {
-        out.push(Suggestion {
-            kind: "container-unused-images".into(),
-            title: format!("{} container images no container uses", named.len()),
-            detail: "They'd be downloaded again the next time something needs them.".into(),
-            risk: Risk::Caution,
-            bytes: named.iter().map(|(_, i)| i.unique_bytes).sum(),
-            items: named
-                .iter()
-                .map(|(s, i)| format!("{} ({})", i.display_name(), s.owner))
-                .collect(),
+                .filter(|i| i.used_by.is_empty() && i.names.is_empty() == dangling)
+                .collect();
+            if imgs.is_empty() {
+                continue;
+            }
+            bytes += imgs.iter().map(|i| i.unique_bytes).sum::<u64>();
+            items.extend(
+                imgs.iter()
+                    .map(|i| format!("{} ({})", i.display_name(), s.owner)),
+            );
+            actions.push(Action::RemoveImages {
+                owner: s.owner.clone(),
+                image_ids: imgs.iter().map(|i| i.id.clone()).collect(),
+            });
+        }
+        if actions.is_empty() {
+            continue;
+        }
+        let n = items.len();
+        out.push(if dangling {
+            Suggestion {
+                kind: kind.into(),
+                title: format!("{n} outdated container images"),
+                detail: "Older versions of container images, replaced by newer downloads and not \
+                         used by any container. (Same as `podman image prune`.)"
+                    .into(),
+                risk: Risk::Safe,
+                bytes,
+                items,
+                actions,
+            }
+        } else {
+            Suggestion {
+                kind: kind.into(),
+                title: format!("{n} unused container images"),
+                detail:
+                    "Container images are templates that containers are created from. No container \
+                     uses these; they'd be downloaded again if you need them later."
+                        .into(),
+                risk: Risk::Caution,
+                bytes,
+                items,
+                actions,
+            }
         });
     }
 }
 
-/// Sum of folders whose category top folder matches `pred`.
-fn sum_where(
+/// Per user: total bytes of folders in `cat` under `rel` in their home.
+fn per_user(
+    users: &[User],
     folders: &[FolderUsage],
     cat: &str,
-    pred: impl Fn(&Path) -> bool,
-) -> (u64, Vec<String>) {
-    let mut roots: Vec<String> = Vec::new();
-    let mut total = 0;
-    for f in folders.iter().filter(|f| f.category == cat) {
-        let top = if f.loose_files {
-            f.path.as_path()
-        } else {
-            f.path.parent().unwrap_or(&f.path)
-        };
-        if pred(top) {
-            total += f.bytes;
-            let s = top.display().to_string();
-            if !roots.contains(&s) {
-                roots.push(s);
-            }
+    rel: &str,
+) -> Vec<(String, u64, String)> {
+    let mut out = Vec::new();
+    for u in users {
+        let top = u.home.join(rel);
+        let bytes: u64 = folders
+            .iter()
+            .filter(|f| f.category == cat && f.path.starts_with(&top))
+            .map(|f| f.bytes)
+            .sum();
+        if bytes > 0 {
+            out.push((u.name.clone(), bytes, top.display().to_string()));
         }
     }
-    (total, roots)
+    out
 }
 
-fn folder_suggestions(folders: &[FolderUsage], out: &mut Vec<Suggestion>) {
-    let (bytes, items) = sum_where(folders, "caches", |p| p.ends_with(".cache"));
+fn folder_suggestions(users: &[User], folders: &[FolderUsage], out: &mut Vec<Suggestion>) {
+    let caches = per_user(users, folders, "caches", ".cache");
     out.push(Suggestion {
         kind: "user-caches".into(),
-        title: "App caches in home folders".into(),
-        detail: "Apps rebuild these as needed; some may start slower the first time \
-                 afterwards."
+        title: "App caches".into(),
+        detail: "Copies apps keep so they load faster. Apps recreate them as needed, so some \
+                 may start a little slower the first time afterwards. Close apps first."
             .into(),
         risk: Risk::Safe,
-        bytes,
-        items,
+        bytes: caches.iter().map(|c| c.1).sum(),
+        items: caches.iter().map(|c| c.2.clone()).collect(),
+        actions: caches
+            .iter()
+            .map(|c| Action::ClearCache {
+                user: c.0.clone(),
+                entries: None,
+            })
+            .collect(),
     });
 
-    let (bytes, items) = sum_where(folders, "trash", |_| true);
+    let trash = per_user(users, folders, "trash", ".local/share/Trash");
     out.push(Suggestion {
         kind: "empty-trash".into(),
         title: "Trash".into(),
-        detail: "Files you already deleted. Emptying the trash removes them for good.".into(),
+        detail: "Files you already deleted. Emptying the trash removes them for good, so check \
+                 it doesn't hold anything you still want."
+            .into(),
         risk: Risk::Caution,
-        bytes,
-        items,
+        bytes: trash.iter().map(|c| c.1).sum(),
+        items: trash.iter().map(|c| c.2.clone()).collect(),
+        actions: trash
+            .iter()
+            .map(|c| Action::EmptyTrash { user: c.0.clone() })
+            .collect(),
     });
 
     // Keep the newest ~256 MiB of journal; older logs are rarely needed.
@@ -229,13 +311,14 @@ fn folder_suggestions(folders: &[FolderUsage], out: &mut Vec<Suggestion>) {
             kind: "journal-vacuum".into(),
             title: "Old system logs".into(),
             detail: format!(
-                "The systemd journal is {}. Trimming it to the newest 256 MiB keeps recent \
-                 logs for troubleshooting.",
+                "Your system keeps a running log of what happens (the \"journal\"), and it has \
+                 grown to {}. Keeping only the newest 256 MiB is plenty for troubleshooting.",
                 crate::report::human(j.bytes)
             ),
             risk: Risk::Safe,
             bytes: j.bytes - KEEP,
             items: vec![j.path.display().to_string()],
+            actions: vec![Action::VacuumJournal { keep_bytes: KEEP }],
         });
     }
 }

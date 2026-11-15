@@ -1,0 +1,16 @@
+# Agent notes
+
+What Gigamap is and how it's built: see README.md.
+
+## Rules
+- Write for everyday users: plain words; briefly explain advanced terms (snapshot, runtime, subvolume…) where they appear. Never drop features to simplify.
+- Also serve power users: everything should be drillable in depth, with precise numbers and powerful actions. Depth, not jargon.
+- Keep docs minimal and brief without losing important info. Only agent instructions go here.
+- Minimal unit tests: only what could delete the wrong thing, double-count, or misjudge what's in use. Prefer checking against the real system or `tests/btrfs-fixture.sh check`.
+- `gigamap-core`: no GTK, no C libraries. Read state directly; change it through each system's own tool. Open host paths via `host::Host`.
+- Cleanup: typed actions only; `apply` re-plans and re-validates. Users' files are changed as that user, never as root. The worker only applies root actions. Bump `worker::PROTOCOL` on breaking changes.
+- Never run destructive actions on the dev machine without asking.
+
+## Dev
+- The shell runs as root: build as the user (`sudo -u chrismin13 bash -lc 'cd ~/Code/Gigamap && cargo …'`) and `chown -R chrismin13:chrismin13 .` after writing files.
+- Check exact measurement: `sudo tests/btrfs-fixture.sh check <scratch dir>`.
