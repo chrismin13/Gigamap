@@ -5,6 +5,7 @@
 //! (sysfs, procfs, on-disk formats), *change* it through each system's own tool.
 
 pub mod btrfs;
+pub mod btrfs_ioctl;
 pub mod categories;
 pub mod containers;
 pub mod du;
@@ -14,6 +15,7 @@ pub mod keyfile;
 pub mod mounts;
 pub mod ostree;
 pub mod report;
+pub mod sample;
 pub mod scan;
 pub mod suggest;
 pub mod users;

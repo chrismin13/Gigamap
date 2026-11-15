@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 anyhow.workspace = true
 dashmap.workspace = true
+libc.workspace = true
 rayon.workspace = true
 rustix.workspace = true
 serde.workspace = true

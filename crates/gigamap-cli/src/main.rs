@@ -8,6 +8,7 @@ use gigamap_core::categories::CATEGORIES;
 use gigamap_core::containers::ContainerKind;
 use gigamap_core::host::Host;
 use gigamap_core::report::{self, FsReport, Report, ReportOptions, Severity, human};
+use gigamap_core::sample::SampleOptions;
 use gigamap_core::suggest::{Risk, Suggestion};
 
 #[derive(Parser)]
@@ -19,6 +20,12 @@ use gigamap_core::suggest::{Risk, Suggestion};
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Seconds to spend measuring exact btrfs usage (root only)
+    #[arg(long, global = true, default_value_t = 5.0)]
+    sample_secs: f64,
+    /// Skip exact measurement; use the folder walk's numbers only
+    #[arg(long, global = true)]
+    no_sample: bool,
 }
 
 #[derive(Subcommand)]
@@ -43,9 +50,17 @@ enum Command {
 }
 
 fn main() -> Result<()> {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    let sample =
+        (!cli.no_sample && cli.sample_secs > 0.0 && report::running_as_root()).then(|| {
+            SampleOptions {
+                duration: Duration::from_secs_f64(cli.sample_secs),
+                ..Default::default()
+            }
+        });
+    match cli.command {
         Command::Report { json, no_scan } => {
-            let report = build_report(!no_scan)?;
+            let report = build_report(!no_scan, sample)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
@@ -63,21 +78,21 @@ fn main() -> Result<()> {
             let Some(cat) = CATEGORIES.iter().find(|c| c.id == id) else {
                 anyhow::bail!("unknown category '{id}'; run `gigamap inspect` to list them");
             };
-            let report = build_report(true)?;
+            let report = build_report(true, sample)?;
             print_inspect(&report, cat.id, all);
         }
     }
     Ok(())
 }
 
-fn build_report(scan: bool) -> Result<Report> {
+fn build_report(scan: bool, sample: Option<SampleOptions>) -> Result<Report> {
     let progress = AtomicU64::new(0);
     let done = AtomicBool::new(false);
     std::thread::scope(|s| {
         if scan && std::io::stderr().is_terminal() {
             s.spawn(|| show_progress(&progress, &done));
         }
-        let r = report::build(&Host::default(), ReportOptions { scan }, &progress);
+        let r = report::build(&Host::default(), ReportOptions { scan, sample }, &progress);
         done.store(true, Relaxed);
         r
     })
@@ -85,8 +100,14 @@ fn build_report(scan: bool) -> Result<Report> {
 
 fn show_progress(progress: &AtomicU64, done: &AtomicBool) {
     let mut err = std::io::stderr();
+    let start = std::time::Instant::now();
     while !done.load(Relaxed) {
-        let _ = write!(err, "\r\x1b[2KScanning… {} files", progress.load(Relaxed));
+        let _ = write!(
+            err,
+            "\r\x1b[2KScanning… {} files ({}s)",
+            progress.load(Relaxed),
+            start.elapsed().as_secs()
+        );
         let _ = err.flush();
         std::thread::sleep(Duration::from_millis(150));
     }
@@ -187,15 +208,22 @@ fn print_fs(f: &FsReport) {
     println!();
 
     if let Some(b) = &f.breakdown {
-        println!("  Where it goes");
+        let exact = f.sampled.is_some();
+        if exact {
+            println!("  Where it goes{:>51}", "deleting it frees");
+        } else {
+            println!("  Where it goes");
+        }
         for c in b.categories.iter().filter(|c| c.bytes >= 1 << 20) {
-            let note = if c.unreadable_dirs > 0 {
-                format!("  (+{} unreadable folders)", c.unreadable_dirs)
-            } else {
-                String::new()
+            let note = match c.exclusive_bytes {
+                Some(e) => format!("  {:>10}", human(e)),
+                None if c.unreadable_dirs > 0 => {
+                    format!("  (+{} unreadable folders)", c.unreadable_dirs)
+                }
+                None => String::new(),
             };
             println!(
-                "    {:<28} {:>10}  {}{note}",
+                "    {:<30} {:>10}  {}{note}",
                 c.name,
                 human(c.bytes),
                 bar(c.bytes, f.used)
@@ -208,21 +236,29 @@ fn print_fs(f: &FsReport) {
             "Filesystem metadata".to_string()
         };
         println!(
-            "    {:<28} {:>10}  {}",
+            "    {:<30} {:>10}  {}",
             meta_label,
             human(f.metadata_on_disk),
             bar(f.metadata_on_disk, f.used)
         );
-        if b.unaccounted > 0 {
+        if exact {
+            if b.unaccounted.unsigned_abs() >= 1 << 20 {
+                println!(
+                    "    {:<30} {:>10}",
+                    "Unresolved",
+                    human(b.unaccounted.unsigned_abs())
+                );
+            }
+        } else if b.unaccounted > 0 {
             println!(
-                "    {:<28} {:>10}  {}",
+                "    {:<30} {:>10}  {}",
                 "Not found by scan",
                 human(b.unaccounted as u64),
                 bar(b.unaccounted as u64, f.used)
             );
         } else if b.unaccounted < 0 {
             println!(
-                "    {:<28} {:>10}  (shared or compressed, counted twice above)",
+                "    {:<30} {:>10}  (shared or compressed, counted twice above)",
                 "Overlap",
                 format!("−{}", human((-b.unaccounted) as u64)),
             );
@@ -232,6 +268,35 @@ fn print_fs(f: &FsReport) {
             b.scan.files,
             b.scan.elapsed.as_secs_f64()
         );
+        if let Some(s) = &f.sampled {
+            let worst = s.categories.iter().map(|c| c.margin).max().unwrap_or(0);
+            println!(
+                "    measured {} samples in {:.1}s (sizes ±{} at most)",
+                s.samples,
+                s.elapsed.as_secs_f64(),
+                human(worst)
+            );
+        } else if let Some(e) = &f.sample_error {
+            println!("    exact measurement unavailable: {e}");
+        }
+        println!();
+    }
+
+    if let Some(s) = &f.sampled {
+        println!("  Subvolumes{:>45}  {:>10}", "share", "frees");
+        for v in s.subvolumes.iter().filter(|v| v.bytes >= 1 << 20) {
+            let at = match &v.mounted_at {
+                Some(m) => m.display().to_string(),
+                None => "not mounted".to_string(),
+            };
+            println!(
+                "    {:<24} {:<20} {:>10}  {:>10}",
+                short(&v.path.display().to_string(), 24),
+                short(&at, 20),
+                human(v.bytes),
+                human(v.exclusive_bytes)
+            );
+        }
         println!();
     }
 

@@ -196,7 +196,7 @@ pub fn scan(
                 unreadable_dirs: a.unreadable.load(Relaxed),
             })
             .collect(),
-        files: progress.load(Relaxed),
+        files: walker.acc.iter().map(|a| a.files.load(Relaxed)).sum(),
         roots,
         elapsed: start.elapsed(),
     }

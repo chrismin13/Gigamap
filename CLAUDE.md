@@ -30,3 +30,10 @@ Rust workspace; a GTK4/libadwaita GUI is planned.
   isn't root-owned; run `chown -R chrismin13:chrismin13` after writing files as root.
 - `cargo test` for unit tests; `gigamap report` as user and as root to sanity
   check against the real disk.
+- Exact btrfs numbers come from `sample.rs` (btdu-style extent sampling, root
+  only). It mounts the top-level subvolume read-only in a private mount
+  namespace on a throwaway thread and detaches it immediately. Check it
+  against ground truth with the fixture: `sudo tests/btrfs-fixture.sh up <dir>`,
+  build `cargo test -p gigamap-core --test sampler_fixture --no-run` as the
+  user, run the printed binary as root with `--ignored`, then `down <dir>`.
+  Put `<dir>` in the scratchpad (tmpfs).

@@ -1,0 +1,348 @@
+//! Thin wrappers over the btrfs ioctls the sampler needs. All require root
+//! (CAP_SYS_ADMIN). Struct layouts follow `linux/btrfs.h`.
+
+use std::ffi::CStr;
+use std::io;
+use std::os::fd::{AsRawFd, BorrowedFd};
+use std::path::PathBuf;
+
+const MAGIC: u64 = 0x94;
+
+const fn iowr(nr: u64, size: usize) -> libc::c_ulong {
+    ((3u64 << 30) | ((size as u64) << 16) | (MAGIC << 8) | nr) as libc::c_ulong
+}
+
+const TREE_SEARCH: libc::c_ulong = iowr(17, 4096);
+const INO_LOOKUP: libc::c_ulong = iowr(18, 4096);
+const INO_PATHS: libc::c_ulong = iowr(35, 56);
+const LOGICAL_INO_V2: libc::c_ulong = iowr(59, 56);
+
+pub const ROOT_TREE: u64 = 1;
+pub const CHUNK_TREE: u64 = 3;
+pub const FS_TREE: u64 = 5;
+pub const FIRST_FREE_OBJECTID: u64 = 256;
+pub const LAST_FREE_OBJECTID: u64 = -256i64 as u64;
+
+pub const ROOT_ITEM_KEY: u32 = 132;
+pub const ROOT_BACKREF_KEY: u32 = 144;
+pub const CHUNK_ITEM_KEY: u32 = 228;
+
+pub const BLOCK_GROUP_DATA: u64 = 1;
+pub const BLOCK_GROUP_SYSTEM: u64 = 2;
+pub const BLOCK_GROUP_METADATA: u64 = 4;
+
+fn check(ret: libc::c_int) -> io::Result<()> {
+    if ret < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct SearchKey {
+    tree_id: u64,
+    min_objectid: u64,
+    max_objectid: u64,
+    min_offset: u64,
+    max_offset: u64,
+    min_transid: u64,
+    max_transid: u64,
+    min_type: u32,
+    max_type: u32,
+    nr_items: u32,
+    unused: u32,
+    unused1: u64,
+    unused2: u64,
+    unused3: u64,
+    unused4: u64,
+}
+
+const SEARCH_BUF: usize = 4096 - std::mem::size_of::<SearchKey>();
+
+#[repr(C)]
+struct SearchArgs {
+    key: SearchKey,
+    buf: [u8; SEARCH_BUF],
+}
+
+pub struct Item<'a> {
+    pub objectid: u64,
+    pub item_type: u32,
+    pub offset: u64,
+    pub data: &'a [u8],
+}
+
+fn rd_u64(b: &[u8], at: usize) -> u64 {
+    u64::from_ne_bytes(b[at..at + 8].try_into().unwrap())
+}
+
+fn rd_u32(b: &[u8], at: usize) -> u32 {
+    u32::from_ne_bytes(b[at..at + 4].try_into().unwrap())
+}
+
+/// Iterate tree items with keys between (min_objectid, item_type, 0) and
+/// (max_objectid, item_type, MAX), calling `f` for items of `item_type`.
+pub fn tree_search(
+    fd: BorrowedFd,
+    tree_id: u64,
+    min_objectid: u64,
+    max_objectid: u64,
+    item_type: u32,
+    mut f: impl FnMut(&Item),
+) -> io::Result<()> {
+    let mut key = SearchKey {
+        tree_id,
+        min_objectid,
+        max_objectid,
+        min_offset: 0,
+        max_offset: u64::MAX,
+        min_transid: 0,
+        max_transid: u64::MAX,
+        min_type: item_type,
+        max_type: item_type,
+        ..Default::default()
+    };
+    let mut args = Box::new(SearchArgs {
+        key,
+        buf: [0; SEARCH_BUF],
+    });
+    loop {
+        key.nr_items = 4096;
+        args.key = key;
+        check(unsafe { libc::ioctl(fd.as_raw_fd(), TREE_SEARCH, &mut *args) })?;
+        let n = args.key.nr_items;
+        if n == 0 {
+            return Ok(());
+        }
+        let mut pos = 0;
+        let mut last = (0, 0, 0);
+        for _ in 0..n {
+            let b = &args.buf;
+            let objectid = rd_u64(b, pos + 8);
+            let offset = rd_u64(b, pos + 16);
+            let ty = rd_u32(b, pos + 24);
+            let len = rd_u32(b, pos + 28) as usize;
+            pos += 32;
+            if ty == item_type {
+                f(&Item {
+                    objectid,
+                    item_type: ty,
+                    offset,
+                    data: &b[pos..pos + len],
+                });
+            }
+            pos += len;
+            last = (objectid, ty, offset);
+        }
+        // Keys are compared as (objectid, type, offset) tuples: continue
+        // right after the last one returned.
+        let (o, t, off) = last;
+        let next = if off < u64::MAX {
+            (o, t, off + 1)
+        } else if t < u32::from(u8::MAX) {
+            (o, t + 1, 0)
+        } else if o < u64::MAX {
+            (o + 1, 0, 0)
+        } else {
+            return Ok(());
+        };
+        if (next.0, next.1) > (max_objectid, item_type) {
+            return Ok(());
+        }
+        (key.min_objectid, key.min_type, key.min_offset) = next;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Chunk {
+    pub logical: u64,
+    pub length: u64,
+    pub flags: u64,
+}
+
+pub fn chunks(fd: BorrowedFd) -> io::Result<Vec<Chunk>> {
+    let mut out = Vec::new();
+    tree_search(fd, CHUNK_TREE, 256, 256, CHUNK_ITEM_KEY, |it| {
+        out.push(Chunk {
+            logical: it.offset,
+            length: rd_u64(it.data, 0),
+            flags: rd_u64(it.data, 24),
+        });
+    })?;
+    Ok(out)
+}
+
+/// Ids of all subvolumes (excluding the top-level, id 5).
+pub fn subvolume_ids(fd: BorrowedFd) -> io::Result<Vec<u64>> {
+    let mut ids = Vec::new();
+    tree_search(
+        fd,
+        ROOT_TREE,
+        FIRST_FREE_OBJECTID,
+        LAST_FREE_OBJECTID,
+        ROOT_ITEM_KEY,
+        |it| {
+            if ids.last() != Some(&it.objectid) {
+                ids.push(it.objectid);
+            }
+        },
+    )?;
+    Ok(ids)
+}
+
+/// Parent subvolume id, containing directory inode and name of a subvolume.
+pub fn root_backref(fd: BorrowedFd, id: u64) -> io::Result<Option<(u64, u64, String)>> {
+    let mut found = None;
+    tree_search(fd, ROOT_TREE, id, id, ROOT_BACKREF_KEY, |it| {
+        if found.is_none() && it.data.len() >= 18 {
+            let dirid = rd_u64(it.data, 0);
+            let name_len = u16::from_ne_bytes([it.data[16], it.data[17]]) as usize;
+            let name = String::from_utf8_lossy(&it.data[18..18 + name_len]).into_owned();
+            found = Some((it.offset, dirid, name));
+        }
+    })?;
+    Ok(found)
+}
+
+#[repr(C)]
+struct InoLookupArgs {
+    treeid: u64,
+    objectid: u64,
+    name: [u8; 4080],
+}
+
+/// Path of directory `objectid` inside subvolume `treeid`, relative to that
+/// subvolume's root (empty for the root itself).
+pub fn ino_lookup(fd: BorrowedFd, treeid: u64, objectid: u64) -> io::Result<PathBuf> {
+    let mut args = Box::new(InoLookupArgs {
+        treeid,
+        objectid,
+        name: [0; 4080],
+    });
+    check(unsafe { libc::ioctl(fd.as_raw_fd(), INO_LOOKUP, &mut *args) })?;
+    let s = CStr::from_bytes_until_nul(&args.name)
+        .map(|c| c.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(PathBuf::from(s.trim_end_matches('/')))
+}
+
+#[repr(C)]
+struct LogicalInoArgs {
+    logical: u64,
+    size: u64,
+    reserved: [u64; 3],
+    flags: u64,
+    inodes: u64,
+}
+
+#[repr(C)]
+struct InoPathArgs {
+    inum: u64,
+    size: u64,
+    reserved: [u64; 4],
+    fspath: u64,
+}
+
+const IGNORE_OFFSET: u64 = 1;
+
+/// Reusable buffers for the per-sample ioctls.
+pub struct Buffers {
+    logical: Vec<u64>,
+    paths: Vec<u64>,
+}
+
+impl Default for Buffers {
+    fn default() -> Self {
+        Self {
+            logical: vec![0; 64 * 1024 / 8],
+            paths: vec![0; 16 * 1024 / 8],
+        }
+    }
+}
+
+/// A file extent reference: (inode, subvolume).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ref {
+    pub inum: u64,
+    pub root: u64,
+}
+
+/// Every (inode, subvolume) referencing the extent at `logical`. Empty if
+/// the address is unused space inside a chunk. `truncated` is set if the
+/// extent had more references than fit.
+pub fn logical_ino(
+    fd: BorrowedFd,
+    logical: u64,
+    bufs: &mut Buffers,
+    out: &mut Vec<Ref>,
+) -> io::Result<bool> {
+    out.clear();
+    loop {
+        let size = bufs.logical.len() * 8;
+        let mut args = LogicalInoArgs {
+            logical,
+            size: size as u64,
+            reserved: [0; 3],
+            flags: IGNORE_OFFSET,
+            inodes: bufs.logical.as_mut_ptr() as u64,
+        };
+        let ret = unsafe { libc::ioctl(fd.as_raw_fd(), LOGICAL_INO_V2, &mut args) };
+        if ret < 0 {
+            let e = io::Error::last_os_error();
+            return match e.raw_os_error() {
+                Some(libc::ENOENT) => Ok(false),
+                _ => Err(e),
+            };
+        }
+        let head = bufs.logical[0].to_ne_bytes();
+        let bytes_missing = u32::from_ne_bytes(head[4..8].try_into().unwrap());
+        let elem_cnt = u32::from_ne_bytes(bufs.logical[1].to_ne_bytes()[0..4].try_into().unwrap());
+        if bytes_missing > 0 && size < 16 * 1024 * 1024 {
+            let grow = (size + bytes_missing as usize)
+                .next_power_of_two()
+                .min(16 * 1024 * 1024);
+            bufs.logical.resize(grow / 8, 0);
+            continue;
+        }
+        let vals = &bufs.logical[2..2 + elem_cnt as usize];
+        for t in vals.chunks_exact(3) {
+            out.push(Ref {
+                inum: t[0],
+                root: t[2],
+            });
+        }
+        return Ok(bytes_missing > 0);
+    }
+}
+
+/// Paths of inode `inum` relative to the subvolume `fd` is in (several if
+/// hard-linked).
+pub fn ino_paths(fd: BorrowedFd, inum: u64, bufs: &mut Buffers) -> io::Result<Vec<PathBuf>> {
+    let size = bufs.paths.len() * 8;
+    let mut args = InoPathArgs {
+        inum,
+        size: size as u64,
+        reserved: [0; 4],
+        fspath: bufs.paths.as_mut_ptr() as u64,
+    };
+    check(unsafe { libc::ioctl(fd.as_raw_fd(), INO_PATHS, &mut args) })?;
+    let elem_cnt =
+        u32::from_ne_bytes(bufs.paths[1].to_ne_bytes()[0..4].try_into().unwrap()) as usize;
+    // val[i] is a byte offset from the start of val[] to a NUL-terminated path.
+    let bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(bufs.paths.as_ptr().cast::<u8>(), size) };
+    let base = 16;
+    let mut out = Vec::with_capacity(elem_cnt);
+    for i in 0..elem_cnt {
+        let off = bufs.paths[2 + i] as usize;
+        if let Some(s) = bytes
+            .get(base + off..)
+            .and_then(|b| CStr::from_bytes_until_nul(b).ok())
+        {
+            out.push(PathBuf::from(s.to_string_lossy().into_owned()));
+        }
+    }
+    Ok(out)
+}

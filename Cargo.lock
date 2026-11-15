@@ -187,6 +187,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "dashmap",
+ "libc",
  "rayon",
  "rustix",
  "serde",

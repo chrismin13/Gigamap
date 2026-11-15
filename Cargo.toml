@@ -11,6 +11,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 gigamap-core = { path = "crates/gigamap-core" }
 anyhow = "1"
+libc = "0.2"
 clap = { version = "4", features = ["derive"] }
 dashmap = "6"
 rayon = "1"

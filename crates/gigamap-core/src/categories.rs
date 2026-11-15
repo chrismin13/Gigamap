@@ -108,6 +108,12 @@ pub const CATEGORIES: &[Category] = &[
         patterns: &["/var/home", "/var/roothome"],
     },
     Category {
+        id: "snapshots",
+        name: "Snapshots & hidden subvolumes",
+        description: "Data that only exists in btrfs snapshots or subvolumes that aren't mounted",
+        patterns: &[],
+    },
+    Category {
         id: "system",
         name: "Other system data",
         description: "Everything else on the filesystem",
@@ -144,26 +150,43 @@ impl Rules {
 
     /// The category a directory starts, if any.
     pub fn match_dir(&self, host_path: &Path) -> Option<CategoryId> {
-        let comps: Vec<&OsStr> = host_path
-            .components()
-            .filter_map(|c| match c {
-                Component::Normal(s) => Some(s),
-                _ => None,
-            })
-            .take(self.max_depth + 1)
-            .collect();
+        let comps = normal_components(host_path, self.max_depth + 1);
         if comps.len() > self.max_depth {
             return None;
         }
+        self.match_comps(&comps)
+    }
+
+    /// Category of any path: that of its deepest ancestor (or itself) that
+    /// starts one. Same result the scanner gives files under that path.
+    pub fn categorize(&self, host_path: &Path) -> CategoryId {
+        let comps = normal_components(host_path, self.max_depth);
+        (1..=comps.len())
+            .rev()
+            .find_map(|n| self.match_comps(&comps[..n]))
+            .unwrap_or(fallback())
+    }
+
+    fn match_comps(&self, comps: &[&OsStr]) -> Option<CategoryId> {
         self.rules.iter().find_map(|(pat, id)| {
             (pat.len() == comps.len()
                 && pat
                     .iter()
-                    .zip(&comps)
+                    .zip(comps)
                     .all(|(p, c)| p == "*" || OsStr::new(p) == *c))
             .then_some(*id)
         })
     }
+}
+
+fn normal_components(p: &Path, limit: usize) -> Vec<&OsStr> {
+    p.components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s),
+            _ => None,
+        })
+        .take(limit)
+        .collect()
 }
 
 #[cfg(test)]
@@ -188,5 +211,19 @@ mod tests {
             Some("games")
         );
         assert_eq!(cat("/usr"), None);
+    }
+
+    #[test]
+    fn categorizes_files_by_deepest_ancestor() {
+        let r = Rules::builtin();
+        let id = |p: &str| CATEGORIES[r.categorize(Path::new(p))].id;
+        assert_eq!(id("/var/home/a/.cache/pip/x/y/z.whl"), "caches");
+        assert_eq!(id("/var/home/a/Documents/x.pdf"), "home");
+        assert_eq!(
+            id("/var/home/a/.var/app/com.valvesoftware.Steam/data/x"),
+            "games"
+        );
+        assert_eq!(id("/sysroot/ostree/repo/objects/ab/cd.file"), "os");
+        assert_eq!(id("/var/lib/foo"), "system");
     }
 }

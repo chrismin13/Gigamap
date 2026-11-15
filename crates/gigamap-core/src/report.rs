@@ -12,6 +12,7 @@ use crate::flatpak::{self, FlatpakReport};
 use crate::host::Host;
 use crate::mounts;
 use crate::ostree::{self, Deployment};
+use crate::sample::{self, SampleOptions, SampleResult};
 use crate::scan::{self, ScanResult};
 use crate::suggest::{self, Suggestion};
 use crate::users::{self, User};
@@ -23,6 +24,8 @@ const GIB: u64 = 1 << 30;
 pub struct ReportOptions {
     /// Walk the filesystem to break usage down by category (slow part).
     pub scan: bool,
+    /// Measure exact on-disk usage by sampling btrfs extents (root only).
+    pub sample: Option<SampleOptions>,
 }
 
 #[derive(Debug, Serialize)]
@@ -49,6 +52,10 @@ pub struct FsReport {
     /// Raw bytes btrfs spends on metadata (all copies).
     pub metadata_on_disk: u64,
     pub breakdown: Option<Breakdown>,
+    /// Exact on-disk usage from sampling, when it ran.
+    pub sampled: Option<SampleResult>,
+    /// Why sampling didn't run, if it was requested.
+    pub sample_error: Option<String>,
     pub findings: Vec<Finding>,
 }
 
@@ -70,7 +77,15 @@ pub struct CategoryUsage {
     pub id: &'static str,
     pub name: &'static str,
     pub description: &'static str,
+    /// Best estimate of raw on-disk bytes: sampled when available, otherwise
+    /// the scan's referenced bytes.
     pub bytes: u64,
+    /// What the folder walk counted (shared data counted in every place).
+    pub referenced_bytes: u64,
+    /// What deleting everything in the category would free (sampled only).
+    pub exclusive_bytes: Option<u64>,
+    /// 95% confidence half-width of `bytes` (sampled only).
+    pub margin: Option<u64>,
     pub files: u64,
     pub unreadable_dirs: u64,
 }
@@ -144,11 +159,19 @@ fn build_filesystems(
     btrfs::discover(all_mounts)
         .into_iter()
         .map(|fs| {
-            let breakdown = opts.scan.then(|| {
-                let result = scan::scan(host, rules, all_mounts, fs.dev, progress);
-                breakdown(&fs, result)
-            });
-            let findings = findings(&fs, breakdown.as_ref(), privileged);
+            let scanned = opts
+                .scan
+                .then(|| scan::scan(host, rules, all_mounts, fs.dev, progress));
+            let (sampled, sample_error) = match opts.sample {
+                Some(so) if privileged => match sample::sample(host, rules, &fs, all_mounts, so) {
+                    Ok(r) => (Some(r), None),
+                    Err(e) => (None, Some(format!("{e:#}"))),
+                },
+                Some(_) => (None, Some("needs root".into())),
+                None => (None, None),
+            };
+            let breakdown = scanned.map(|r| breakdown(&fs, r, sampled.as_ref()));
+            let findings = findings(&fs, breakdown.as_ref(), sampled.as_ref(), privileged);
             FsReport {
                 size: fs.device_size,
                 used: fs.used_on_disk(),
@@ -156,6 +179,8 @@ fn build_filesystems(
                 unallocated: fs.unallocated(),
                 metadata_on_disk: fs.metadata.disk_used + fs.system.disk_used,
                 breakdown,
+                sampled,
+                sample_error,
                 findings,
                 fs,
             }
@@ -163,22 +188,30 @@ fn build_filesystems(
         .collect()
 }
 
-fn breakdown(fs: &BtrfsFs, scan: ScanResult) -> Breakdown {
+fn breakdown(fs: &BtrfsFs, scan: ScanResult, sampled: Option<&SampleResult>) -> Breakdown {
     // Scan sizes are logical; scale by the data profile (e.g. ×2 for RAID1)
     // so the categories add up against raw disk usage.
     let ratio = fs.data.ratio();
     let mut categories: Vec<CategoryUsage> = CATEGORIES
         .iter()
+        .enumerate()
         .zip(&scan.categories)
-        .filter(|(_, t)| t.bytes > 0 || t.unreadable_dirs > 0)
-        .map(|(c, t)| CategoryUsage {
-            id: c.id,
-            name: c.name,
-            description: c.description,
-            bytes: (t.bytes as f64 * ratio) as u64,
-            files: t.files,
-            unreadable_dirs: t.unreadable_dirs,
+        .map(|((i, c), t)| {
+            let referenced = (t.bytes as f64 * ratio) as u64;
+            let s = sampled.map(|s| &s.categories[i]);
+            CategoryUsage {
+                id: c.id,
+                name: c.name,
+                description: c.description,
+                bytes: s.map_or(referenced, |s| s.bytes),
+                referenced_bytes: referenced,
+                exclusive_bytes: s.map(|s| s.exclusive_bytes),
+                margin: s.map(|s| s.margin),
+                files: t.files,
+                unreadable_dirs: t.unreadable_dirs,
+            }
         })
+        .filter(|c| c.bytes > 0 || c.referenced_bytes > 0 || c.unreadable_dirs > 0)
         .collect();
     categories.sort_by(|a, b| b.bytes.cmp(&a.bytes));
     let seen: u64 = categories.iter().map(|c| c.bytes).sum();
@@ -190,7 +223,12 @@ fn breakdown(fs: &BtrfsFs, scan: ScanResult) -> Breakdown {
     }
 }
 
-fn findings(fs: &BtrfsFs, breakdown: Option<&Breakdown>, privileged: bool) -> Vec<Finding> {
+fn findings(
+    fs: &BtrfsFs,
+    breakdown: Option<&Breakdown>,
+    sampled: Option<&SampleResult>,
+    privileged: bool,
+) -> Vec<Finding> {
     let mut out = Vec::new();
     let unalloc = fs.unallocated();
     let meta_fill = fs.metadata.fill();
@@ -222,7 +260,28 @@ fn findings(fs: &BtrfsFs, breakdown: Option<&Breakdown>, privileged: bool) -> Ve
         }
     }
 
-    if let Some(b) = breakdown {
+    if let Some(s) = sampled {
+        let hidden: Vec<_> = s
+            .subvolumes
+            .iter()
+            .filter(|v| v.mounted_at.is_none() && v.exclusive_bytes >= 64 << 20)
+            .collect();
+        if !hidden.is_empty() {
+            out.push(Finding {
+                severity: Severity::Info,
+                title: format!(
+                    "{} in {} snapshots or unmounted subvolumes",
+                    human(hidden.iter().map(|v| v.exclusive_bytes).sum()),
+                    hidden.len()
+                ),
+                detail: "This data isn't visible in any mounted folder, so file managers \
+                         and `du` can't see it. Deleting those subvolumes frees it."
+                    .into(),
+            });
+        }
+    }
+
+    if let Some(b) = breakdown.filter(|_| sampled.is_none()) {
         let used = fs.data.disk_used.max(1) as f64;
         if b.unaccounted > 0 && b.unaccounted as f64 / used > 0.05 {
             let why = if privileged {
@@ -254,6 +313,10 @@ fn findings(fs: &BtrfsFs, breakdown: Option<&Breakdown>, privileged: bool) -> Ve
         }
     }
     out
+}
+
+pub fn running_as_root() -> bool {
+    rustix::process::geteuid().is_root()
 }
 
 /// Binary-unit size, e.g. `146.5 GiB`.
