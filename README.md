@@ -1,0 +1,29 @@
+# Gigamap
+
+Find out where your disk space went, and get it back, on atomic Linux
+(Fedora Silverblue/Kinoite, Bazzite, Universal Blue and friends).
+
+On these systems `df` and `du` don't tell the whole story: btrfs subvolumes and
+snapshots, ostree/bootc deployments, composefs, Flatpak runtimes and container
+storage all hide or double-count space. Gigamap explains it in one breakdown
+that adds up to what the disk actually uses, then helps clean up safely.
+
+> Early development. Currently a CLI that reports usage; nothing is deleted yet.
+
+## Usage
+
+```sh
+cargo build --release
+./target/release/gigamap report          # what your user can see
+sudo ./target/release/gigamap report     # complete scan
+./target/release/gigamap report --json   # machine-readable
+```
+
+## Layout
+
+- `crates/gigamap-core`: analysis library (no GUI, no C dependencies)
+- `crates/gigamap-cli`: the `gigamap` command
+
+## License
+
+GPL-3.0-or-later

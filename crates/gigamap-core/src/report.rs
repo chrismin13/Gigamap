@@ -1,0 +1,224 @@
+//! The top-level "where does my disk go" report.
+
+use std::sync::atomic::AtomicU64;
+
+use anyhow::Result;
+use serde::Serialize;
+
+use crate::btrfs::{self, BtrfsFs};
+use crate::categories::{CATEGORIES, Rules};
+use crate::host::Host;
+use crate::mounts;
+use crate::ostree::{self, Deployment};
+use crate::scan::{self, ScanResult};
+use crate::volumes::{self, Volume};
+
+const GIB: u64 = 1 << 30;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReportOptions {
+    /// Walk the filesystem to break usage down by category (slow part).
+    pub scan: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub filesystems: Vec<FsReport>,
+    pub other_volumes: Vec<Volume>,
+    pub deployments: Option<Vec<Deployment>>,
+    /// Whether we ran as root (affects how much the scan could see).
+    pub privileged: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FsReport {
+    pub fs: BtrfsFs,
+    pub size: u64,
+    pub used: u64,
+    pub free_estimate: u64,
+    pub unallocated: u64,
+    /// Raw bytes btrfs spends on metadata (all copies).
+    pub metadata_on_disk: u64,
+    pub breakdown: Option<Breakdown>,
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Breakdown {
+    /// Categories with any usage, largest first. Sizes are raw on-disk bytes.
+    pub categories: Vec<CategoryUsage>,
+    /// Data btrfs reports as used minus what the scan found. Positive: data
+    /// the scan couldn't see (snapshots, unmounted subvolumes, unreadable
+    /// folders). Negative: shared/compressed data counted more than once.
+    pub unaccounted: i64,
+    pub unreadable_dirs: u64,
+    #[serde(flatten)]
+    pub scan: ScanResult,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CategoryUsage {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub description: &'static str,
+    pub bytes: u64,
+    pub files: u64,
+    pub unreadable_dirs: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Info,
+    Warning,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Finding {
+    pub severity: Severity,
+    pub title: String,
+    pub detail: String,
+}
+
+pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<Report> {
+    let all_mounts = mounts::read_mounts()?;
+    let rules = Rules::builtin();
+    let privileged = rustix::process::geteuid().is_root();
+
+    let filesystems = btrfs::discover(&all_mounts)
+        .into_iter()
+        .map(|fs| {
+            let breakdown = opts.scan.then(|| {
+                let result = scan::scan(host, &rules, &all_mounts, fs.dev, progress);
+                breakdown(&fs, result)
+            });
+            let findings = findings(&fs, breakdown.as_ref(), privileged);
+            FsReport {
+                size: fs.device_size,
+                used: fs.used_on_disk(),
+                free_estimate: fs.free_estimate(),
+                unallocated: fs.unallocated(),
+                metadata_on_disk: fs.metadata.disk_used + fs.system.disk_used,
+                breakdown,
+                findings,
+                fs,
+            }
+        })
+        .collect();
+
+    Ok(Report {
+        filesystems,
+        other_volumes: volumes::other_volumes(host, &all_mounts),
+        deployments: ostree::deployments(),
+        privileged,
+    })
+}
+
+fn breakdown(fs: &BtrfsFs, scan: ScanResult) -> Breakdown {
+    // Scan sizes are logical; scale by the data profile (e.g. ×2 for RAID1)
+    // so the categories add up against raw disk usage.
+    let ratio = fs.data.ratio();
+    let mut categories: Vec<CategoryUsage> = CATEGORIES
+        .iter()
+        .zip(&scan.categories)
+        .filter(|(_, t)| t.bytes > 0 || t.unreadable_dirs > 0)
+        .map(|(c, t)| CategoryUsage {
+            id: c.id,
+            name: c.name,
+            description: c.description,
+            bytes: (t.bytes as f64 * ratio) as u64,
+            files: t.files,
+            unreadable_dirs: t.unreadable_dirs,
+        })
+        .collect();
+    categories.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    let seen: u64 = categories.iter().map(|c| c.bytes).sum();
+    Breakdown {
+        unaccounted: fs.data.disk_used as i64 - seen as i64,
+        unreadable_dirs: categories.iter().map(|c| c.unreadable_dirs).sum(),
+        categories,
+        scan,
+    }
+}
+
+fn findings(fs: &BtrfsFs, breakdown: Option<&Breakdown>, privileged: bool) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let unalloc = fs.unallocated();
+    let meta_fill = fs.metadata.fill();
+    let slack = fs.data.total.saturating_sub(fs.data.used);
+
+    if unalloc < GIB {
+        if meta_fill > 0.75 {
+            out.push(Finding {
+                severity: Severity::Warning,
+                title: format!("Metadata is {:.0}% full and can't grow", meta_fill * 100.0),
+                detail: format!(
+                    "All of the disk is already handed out to chunks, so btrfs has no room to \
+                     add metadata space. If metadata fills up, writes fail with \"No space left \
+                     on device\" even though {} still looks free. A filtered balance returns \
+                     mostly-empty data chunks to the unallocated pool and fixes this.",
+                    human(slack)
+                ),
+            });
+        } else {
+            out.push(Finding {
+                severity: Severity::Info,
+                title: "The whole disk is allocated to chunks".into(),
+                detail: format!(
+                    "{} of free space sits inside existing data chunks. That's fine for file \
+                     data, but nothing is left to grow metadata if it fills up.",
+                    human(slack)
+                ),
+            });
+        }
+    }
+
+    if let Some(b) = breakdown {
+        let used = fs.data.disk_used.max(1) as f64;
+        if b.unaccounted > 0 && b.unaccounted as f64 / used > 0.05 {
+            let why = if privileged {
+                "most likely snapshots or subvolumes that aren't mounted"
+            } else {
+                "snapshots or unmounted subvolumes, or folders this user can't read"
+            };
+            out.push(Finding {
+                severity: Severity::Info,
+                title: format!("{} not found by the scan", human(b.unaccounted as u64)),
+                detail: format!("btrfs reports more data than the scan could see: {why}."),
+            });
+        } else if b.unaccounted < 0 && (-b.unaccounted) as f64 / used > 0.05 {
+            out.push(Finding {
+                severity: Severity::Info,
+                title: format!("{} is shared or compressed", human((-b.unaccounted) as u64)),
+                detail: "Some data is stored once but appears in several places (reflinks, \
+                         snapshots) or is compressed, so the per-category sizes add up to more \
+                         than the disk actually uses."
+                    .into(),
+            });
+        }
+        if b.unreadable_dirs > 0 && !privileged {
+            out.push(Finding {
+                severity: Severity::Info,
+                title: format!("{} folders couldn't be read", b.unreadable_dirs),
+                detail: "Run as root for a complete scan.".into(),
+            });
+        }
+    }
+    out
+}
+
+/// Binary-unit size, e.g. `146.5 GiB`.
+pub fn human(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}

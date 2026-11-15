@@ -1,0 +1,17 @@
+[package]
+name = "gigamap-cli"
+description = "Command-line interface for Gigamap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "gigamap"
+path = "src/main.rs"
+
+[dependencies]
+gigamap-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true

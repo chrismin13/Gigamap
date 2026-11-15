@@ -1,0 +1,32 @@
+# Gigamap
+
+Disk usage analyzer + cleaner for atomic Linux (Silverblue, Bazzite, uBlue).
+Rust workspace; a GTK4/libadwaita GUI is planned.
+
+## Architecture
+
+- `gigamap-core` is the library everything uses. Keep it free of GTK and of C
+  libraries (libostree, libflatpak, libbtrfsutil) so the CLI can build as a
+  static musl binary that runs on any host.
+- `gigamap-cli` (`gigamap`) is usable on its own and will also be the
+  privileged worker the GUI starts via `pkexec` (`gigamap worker`, not yet built).
+- The GUI will link `core` directly for unprivileged work.
+- Read state directly (sysfs, procfs, on-disk formats); make changes through
+  each system's own tool (`flatpak`, `rpm-ostree`, `podman`, `journalctl`).
+- Open host paths through `host::Host` so the code works inside a Flatpak.
+
+## Safety rules for cleanup code
+
+- Cleanups are named, typed actions with a risk level and a dry-run preview;
+  never "delete arbitrary path" from the UI. CLI defaults to dry-run; `--apply` acts.
+- Distroboxes, deployments and snapshots are things in use, never "junk".
+- Never run destructive actions against the dev machine without asking the
+  user. Test btrfs code on a loopback image, ostree cleanups in a VM.
+
+## Dev notes
+
+- The dev machine is Bazzite; Claude's shell runs as root. Build as the user
+  (`sudo -u chrismin13 bash -lc 'cd ~/Code/Gigamap && cargo …'`) so `target/`
+  isn't root-owned; run `chown -R chrismin13:chrismin13` after writing files as root.
+- `cargo test` for unit tests; `gigamap report` as user and as root to sanity
+  check against the real disk.
