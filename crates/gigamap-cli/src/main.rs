@@ -4,8 +4,11 @@ use std::time::Duration;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use gigamap_core::categories::CATEGORIES;
+use gigamap_core::containers::ContainerKind;
 use gigamap_core::host::Host;
 use gigamap_core::report::{self, FsReport, Report, ReportOptions, Severity, human};
+use gigamap_core::suggest::{Risk, Suggestion};
 
 #[derive(Parser)]
 #[command(
@@ -29,30 +32,55 @@ enum Command {
         #[arg(long)]
         no_scan: bool,
     },
+    /// Show what's inside one category (e.g. flatpak, containers, caches, home)
+    Inspect {
+        /// Category id; run without one to list them
+        category: Option<String>,
+        /// Show every folder instead of the largest ones
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Report { json, no_scan } => {
-            let progress = AtomicU64::new(0);
-            let done = AtomicBool::new(false);
-            let opts = ReportOptions { scan: !no_scan };
-            let report = std::thread::scope(|s| {
-                if opts.scan && std::io::stderr().is_terminal() {
-                    s.spawn(|| show_progress(&progress, &done));
-                }
-                let r = report::build(&Host::default(), opts, &progress);
-                done.store(true, Relaxed);
-                r
-            })?;
+            let report = build_report(!no_scan)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 print_report(&report);
             }
         }
+        Command::Inspect { category, all } => {
+            let Some(id) = category else {
+                println!("Categories:");
+                for c in CATEGORIES {
+                    println!("  {:<14} {}", c.id, c.name);
+                }
+                return Ok(());
+            };
+            let Some(cat) = CATEGORIES.iter().find(|c| c.id == id) else {
+                anyhow::bail!("unknown category '{id}'; run `gigamap inspect` to list them");
+            };
+            let report = build_report(true)?;
+            print_inspect(&report, cat.id, all);
+        }
     }
     Ok(())
+}
+
+fn build_report(scan: bool) -> Result<Report> {
+    let progress = AtomicU64::new(0);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        if scan && std::io::stderr().is_terminal() {
+            s.spawn(|| show_progress(&progress, &done));
+        }
+        let r = report::build(&Host::default(), ReportOptions { scan }, &progress);
+        done.store(true, Relaxed);
+        r
+    })
 }
 
 fn show_progress(progress: &AtomicU64, done: &AtomicBool) {
@@ -80,6 +108,17 @@ fn bar(part: u64, whole: u64) -> String {
 fn print_report(r: &Report) {
     for f in &r.filesystems {
         print_fs(f);
+    }
+
+    if !r.suggestions.is_empty() {
+        let total: u64 = r.suggestions.iter().map(|s| s.bytes).sum();
+        println!(
+            "Could be freed  (up to {}, nothing is deleted)",
+            human(total)
+        );
+        print_suggestions(&r.suggestions, false);
+        println!("  Details: gigamap inspect <category>");
+        println!();
     }
 
     if let Some(deps) = &r.deployments {
@@ -226,4 +265,252 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         }
     }
     lines
+}
+
+fn risk_label(r: Risk) -> &'static str {
+    match r {
+        Risk::Safe => "safe   ",
+        Risk::Caution => "caution",
+    }
+}
+
+fn print_suggestions(list: &[Suggestion], with_items: bool) {
+    for x in list {
+        println!(
+            "  [{}] {:<44} {:>10}",
+            risk_label(x.risk),
+            x.title,
+            human(x.bytes)
+        );
+        if with_items {
+            for line in wrap(&x.detail, 70) {
+                println!("            {line}");
+            }
+            for item in &x.items {
+                println!("            · {item}");
+            }
+        }
+    }
+}
+
+fn short(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(n - 1).collect::<String>())
+    }
+}
+
+fn print_inspect(r: &Report, id: &str, all: bool) {
+    let cat = CATEGORIES
+        .iter()
+        .find(|c| c.id == id)
+        .expect("known category");
+    let total: u64 = r
+        .filesystems
+        .iter()
+        .filter_map(|f| f.breakdown.as_ref())
+        .flat_map(|b| &b.categories)
+        .filter(|c| c.id == id)
+        .map(|c| c.bytes)
+        .sum();
+    println!("{}  {}", cat.name, human(total));
+    println!("  {}", cat.description);
+    println!();
+
+    match id {
+        "flatpak" => print_flatpak(r),
+        "containers" => print_containers(r),
+        "os" => print_os(r),
+        _ => {}
+    }
+
+    let folders: Vec<_> = r
+        .filesystems
+        .iter()
+        .filter_map(|f| f.breakdown.as_ref())
+        .flat_map(|b| &b.scan.folders)
+        .filter(|f| f.category == id)
+        .collect();
+    if !folders.is_empty() {
+        let limit = if all { usize::MAX } else { 15 };
+        println!("  Largest folders");
+        for f in folders.iter().take(limit) {
+            let label = if f.loose_files {
+                format!("{} (files directly here)", f.path.display())
+            } else {
+                f.path.display().to_string()
+            };
+            println!("    {:>10}  {}", human(f.bytes), label);
+        }
+        if folders.len() > limit {
+            println!("    … {} more (--all)", folders.len() - limit);
+        }
+        println!();
+    }
+
+    let prefix = match id {
+        "flatpak" | "flatpak-data" => "flatpak-",
+        "containers" => "container-",
+        "caches" => "user-caches",
+        "trash" => "empty-trash",
+        "logs" => "journal-",
+        _ => "\0",
+    };
+    let related: Vec<Suggestion> = r
+        .suggestions
+        .iter()
+        .filter(|s| s.kind.starts_with(prefix))
+        .cloned()
+        .collect();
+    if !related.is_empty() {
+        println!("  Could be freed");
+        print_suggestions(&related, true);
+        println!();
+    }
+
+    if !r.privileged {
+        println!("Tip: run as root for complete numbers.");
+    }
+}
+
+fn print_flatpak(r: &Report) {
+    let Some(fp) = &r.flatpak else { return };
+    for inst in &fp.installations {
+        let apps: Vec<_> = inst
+            .refs
+            .iter()
+            .filter(|x| x.kind == gigamap_core::flatpak::RefKind::App)
+            .collect();
+        let runtimes: Vec<_> = inst
+            .refs
+            .iter()
+            .filter(|x| x.kind == gigamap_core::flatpak::RefKind::Runtime)
+            .collect();
+        println!(
+            "  Installation: {}  ({} apps, {} runtimes)",
+            inst.name,
+            apps.len(),
+            runtimes.len()
+        );
+        println!(
+            "    {:<52} {:>10} {:>10}  used by",
+            "Runtime", "size", "own"
+        );
+        for x in runtimes.iter().filter(|x| x.bytes >= 1 << 20) {
+            let users = if x.used_by.is_empty() {
+                "nothing".to_string()
+            } else if x.used_by.len() <= 2 {
+                x.used_by.iter().cloned().collect::<Vec<_>>().join(", ")
+            } else {
+                format!("{} apps", x.used_by.len())
+            };
+            let pin = if x.pinned { " (pinned)" } else { "" };
+            println!(
+                "    {:<52} {:>10} {:>10}  {users}{pin}",
+                short(&format!("{}//{}", x.id, x.branch), 52),
+                human(x.bytes),
+                human(x.exclusive_bytes)
+            );
+        }
+        println!();
+        println!("    {:<52} {:>10} {:>10}", "Largest apps", "size", "own");
+        for x in apps.iter().take(10) {
+            println!(
+                "    {:<52} {:>10} {:>10}",
+                short(&x.id, 52),
+                human(x.bytes),
+                human(x.exclusive_bytes)
+            );
+        }
+        println!();
+    }
+    println!(
+        "  \"own\" is what removing it would free: files not shared with other apps or runtimes."
+    );
+    println!();
+}
+
+fn print_containers(r: &Report) {
+    let Some(c) = &r.containers else { return };
+    for s in c
+        .stores
+        .iter()
+        .filter(|s| !s.containers.is_empty() || !s.images.is_empty())
+    {
+        let partial = if s.complete {
+            ""
+        } else {
+            "  (incomplete: run as root)"
+        };
+        println!("  Store: {}  {}{partial}", s.owner, human(s.bytes));
+        if !s.containers.is_empty() {
+            println!(
+                "    {:<28} {:<10} {:>10}  image",
+                "Container", "kind", "size"
+            );
+            for x in &s.containers {
+                let kind = match x.kind {
+                    ContainerKind::Distrobox => "distrobox",
+                    ContainerKind::Toolbox => "toolbox",
+                    ContainerKind::Plain => "container",
+                };
+                println!(
+                    "    {:<28} {:<10} {:>10}  {}",
+                    short(&x.name, 28),
+                    kind,
+                    match (x.complete, x.bytes) {
+                        (true, b) => human(b),
+                        (false, 0) => "needs root".into(),
+                        (false, b) => format!("≥ {}", human(b)),
+                    },
+                    x.image.as_deref().unwrap_or("?")
+                );
+            }
+            println!();
+        }
+        if !s.images.is_empty() {
+            println!("    {:<44} {:>10} {:>10}  used by", "Image", "size", "own");
+            for i in &s.images {
+                let used = if i.used_by.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    i.used_by.join(", ")
+                };
+                println!(
+                    "    {:<44} {:>10} {:>10}  {used}",
+                    short(&i.display_name(), 44),
+                    human(i.bytes),
+                    human(i.unique_bytes)
+                );
+            }
+            println!();
+        }
+    }
+    println!(
+        "  Distroboxes and toolboxes are your environments, so they're never suggested for cleanup."
+    );
+    println!();
+}
+
+fn print_os(r: &Report) {
+    let Some(deps) = &r.deployments else { return };
+    for d in deps {
+        println!(
+            "  {} {}{}{}",
+            if d.booted { "●" } else { "○" },
+            d.version.as_deref().unwrap_or(&d.id),
+            if d.pinned { "  (pinned)" } else { "" },
+            if d.staged { "  (staged)" } else { "" },
+        );
+        if let Some(img) = &d.image {
+            println!("      {img}");
+        }
+        if !d.layered_packages.is_empty() {
+            for line in wrap(&d.layered_packages.join(" "), 66) {
+                println!("      {line}");
+            }
+        }
+    }
+    println!();
 }

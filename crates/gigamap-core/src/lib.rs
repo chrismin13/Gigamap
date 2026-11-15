@@ -6,9 +6,15 @@
 
 pub mod btrfs;
 pub mod categories;
+pub mod containers;
+pub mod du;
+pub mod flatpak;
 pub mod host;
+pub mod keyfile;
 pub mod mounts;
 pub mod ostree;
 pub mod report;
 pub mod scan;
+pub mod suggest;
+pub mod users;
 pub mod volumes;

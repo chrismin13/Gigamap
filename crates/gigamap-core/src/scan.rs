@@ -9,10 +9,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use dashmap::DashSet;
+use dashmap::{DashMap, DashSet};
 use rayon::prelude::*;
 use serde::Serialize;
 
@@ -73,6 +74,29 @@ pub struct ScanResult {
     pub categories: Vec<CategoryTotals>,
     pub files: u64,
     pub elapsed: Duration,
+    /// Usage of each folder directly inside a category's top folder (e.g. each
+    /// folder in `~/.cache`), largest first. Nested categories are excluded:
+    /// `~/.cache` doesn't count toward the home folder's numbers.
+    pub folders: Vec<FolderUsage>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FolderUsage {
+    /// Host path of the folder.
+    pub path: PathBuf,
+    pub category: &'static str,
+    pub bytes: u64,
+    pub files: u64,
+    /// True for the files sitting directly in a category's top folder, in
+    /// which case `path` is that top folder.
+    pub loose_files: bool,
+}
+
+struct FolderAcc {
+    cat: CategoryId,
+    bytes: u64,
+    files: u64,
+    loose: bool,
 }
 
 #[derive(Default)]
@@ -91,6 +115,7 @@ struct Walker<'a> {
     mounts: HashMap<PathBuf, &'a Mount>,
     acc: Vec<Acc>,
     hardlinks: DashSet<(u64, u64)>,
+    folders: DashMap<Arc<PathBuf>, FolderAcc>,
     progress: &'a AtomicU64,
 }
 
@@ -121,6 +146,7 @@ pub fn scan(
             .collect(),
         acc: CATEGORIES.iter().map(|_| Acc::default()).collect(),
         hardlinks: DashSet::new(),
+        folders: DashMap::new(),
         progress,
     };
 
@@ -137,11 +163,29 @@ pub fn scan(
         roots.par_iter().for_each(|root| {
             let local = host.path(&root.mount_point);
             let cat = rules.match_dir(&root.mount_point).unwrap_or(fallback());
-            walker.walk(&local, cat, root);
+            walker.walk(&local, cat, None, root);
         });
     });
 
+    let mut folders: Vec<FolderUsage> = walker
+        .folders
+        .iter()
+        .map(|e| {
+            let p = host.host_path(e.key());
+            FolderUsage {
+                path: Path::new("/").join(p),
+                category: CATEGORIES[e.cat].id,
+                bytes: e.bytes,
+                files: e.files,
+                loose_files: e.loose,
+            }
+        })
+        .filter(|f| f.bytes > 0)
+        .collect();
+    folders.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+
     ScanResult {
+        folders,
         categories: walker
             .acc
             .iter()
@@ -159,7 +203,9 @@ pub fn scan(
 }
 
 impl Walker<'_> {
-    fn walk(&self, dir: &Path, cat: CategoryId, root: &ScanRoot) {
+    /// `bucket` is the folder directly inside the category's top folder that
+    /// `dir` belongs to; `None` means `dir` *is* a category's top folder.
+    fn walk(&self, dir: &Path, cat: CategoryId, bucket: Option<Arc<PathBuf>>, root: &ScanRoot) {
         let entries = match fs::read_dir(dir) {
             Ok(e) => e,
             Err(_) => {
@@ -189,19 +235,34 @@ impl Walker<'_> {
         a.apparent.fetch_add(apparent, Relaxed);
         a.files.fetch_add(files, Relaxed);
         self.progress.fetch_add(files, Relaxed);
+        {
+            let key = bucket
+                .clone()
+                .unwrap_or_else(|| Arc::new(dir.to_path_buf()));
+            let mut f = self.folders.entry(key).or_insert(FolderAcc {
+                cat,
+                bytes: 0,
+                files: 0,
+                loose: bucket.is_none(),
+            });
+            f.bytes += bytes;
+            f.files += files;
+        }
 
         subdirs.into_par_iter().for_each(|sub| {
-            if let Some(m) = self.mounts.get(&sub) {
-                if !self.is_self_bind(m, &sub, root) {
-                    // Another filesystem, or covered by its own scan root.
-                    return;
+            if let Some(m) = self.mounts.get(&sub)
+                && !self.is_self_bind(m, &sub, root)
+            {
+                // Another filesystem, or covered by its own scan root.
+                return;
+            }
+            match self.rules.match_dir(self.host.host_path(&sub)) {
+                Some(c) => self.walk(&sub, c, None, root),
+                None => {
+                    let b = bucket.clone().unwrap_or_else(|| Arc::new(sub.clone()));
+                    self.walk(&sub, cat, Some(b), root)
                 }
             }
-            let c = self
-                .rules
-                .match_dir(self.host.host_path(&sub))
-                .unwrap_or(cat);
-            self.walk(&sub, c, root);
         });
     }
 

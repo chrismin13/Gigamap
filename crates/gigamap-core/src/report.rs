@@ -7,10 +7,14 @@ use serde::Serialize;
 
 use crate::btrfs::{self, BtrfsFs};
 use crate::categories::{CATEGORIES, Rules};
+use crate::containers::{self, ContainersReport};
+use crate::flatpak::{self, FlatpakReport};
 use crate::host::Host;
 use crate::mounts;
 use crate::ostree::{self, Deployment};
 use crate::scan::{self, ScanResult};
+use crate::suggest::{self, Suggestion};
+use crate::users::{self, User};
 use crate::volumes::{self, Volume};
 
 const GIB: u64 = 1 << 30;
@@ -26,6 +30,11 @@ pub struct Report {
     pub filesystems: Vec<FsReport>,
     pub other_volumes: Vec<Volume>,
     pub deployments: Option<Vec<Deployment>>,
+    pub users: Vec<User>,
+    pub flatpak: Option<FlatpakReport>,
+    pub containers: Option<ContainersReport>,
+    /// What could be freed, safest first.
+    pub suggestions: Vec<Suggestion>,
     /// Whether we ran as root (affects how much the scan could see).
     pub privileged: bool,
 }
@@ -84,12 +93,59 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
     let all_mounts = mounts::read_mounts()?;
     let rules = Rules::builtin();
     let privileged = rustix::process::geteuid().is_root();
+    let users = users::users(host);
 
-    let filesystems = btrfs::discover(&all_mounts)
+    // Providers measure their own folders; run them alongside the main scan.
+    let (providers, filesystems) = rayon::join(
+        || {
+            opts.scan.then(|| {
+                rayon::join(
+                    || flatpak::analyze(host, &users),
+                    || containers::analyze(host, &users),
+                )
+            })
+        },
+        || build_filesystems(host, opts, progress, &all_mounts, &rules, privileged),
+    );
+    let (flatpak, containers) = providers.unzip();
+
+    let suggestions = match (&flatpak, &containers) {
+        (Some(f), Some(c)) => {
+            let folders: Vec<_> = filesystems
+                .iter()
+                .filter_map(|fs: &FsReport| fs.breakdown.as_ref())
+                .flat_map(|b| b.scan.folders.iter().cloned())
+                .collect();
+            suggest::suggestions(f, c, &folders)
+        }
+        _ => Vec::new(),
+    };
+
+    Ok(Report {
+        filesystems,
+        other_volumes: volumes::other_volumes(host, &all_mounts),
+        deployments: ostree::deployments(),
+        users,
+        flatpak,
+        containers,
+        suggestions,
+        privileged,
+    })
+}
+
+fn build_filesystems(
+    host: &Host,
+    opts: ReportOptions,
+    progress: &AtomicU64,
+    all_mounts: &[mounts::Mount],
+    rules: &Rules,
+    privileged: bool,
+) -> Vec<FsReport> {
+    btrfs::discover(all_mounts)
         .into_iter()
         .map(|fs| {
             let breakdown = opts.scan.then(|| {
-                let result = scan::scan(host, &rules, &all_mounts, fs.dev, progress);
+                let result = scan::scan(host, rules, all_mounts, fs.dev, progress);
                 breakdown(&fs, result)
             });
             let findings = findings(&fs, breakdown.as_ref(), privileged);
@@ -104,14 +160,7 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
                 fs,
             }
         })
-        .collect();
-
-    Ok(Report {
-        filesystems,
-        other_volumes: volumes::other_volumes(host, &all_mounts),
-        deployments: ostree::deployments(),
-        privileged,
-    })
+        .collect()
 }
 
 fn breakdown(fs: &BtrfsFs, scan: ScanResult) -> Breakdown {

@@ -8,7 +8,8 @@ snapshots, ostree/bootc deployments, composefs, Flatpak runtimes and container
 storage all hide or double-count space. Gigamap explains it in one breakdown
 that adds up to what the disk actually uses, then helps clean up safely.
 
-> Early development. Currently a CLI that reports usage; nothing is deleted yet.
+> Early development. Currently a CLI that reports usage and suggests what
+> could be freed; nothing is deleted yet.
 
 ## Usage
 
@@ -17,6 +18,7 @@ cargo build --release
 ./target/release/gigamap report          # what your user can see
 sudo ./target/release/gigamap report     # complete scan
 ./target/release/gigamap report --json   # machine-readable
+./target/release/gigamap inspect flatpak # drill into a category (run without one to list)
 ```
 
 ## Layout
