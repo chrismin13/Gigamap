@@ -1,6 +1,6 @@
 # Agent notes
 
-What Gigamap is and how it's built: see README.md.
+What Gigamap is and how it's built: see README.md. What to build next: ROADMAP.md (follow its instructions at the top).
 
 ## Rules
 - Write for everyday users: plain words; briefly explain advanced terms (snapshot, runtime, subvolume…) where they appear. Never drop features to simplify.

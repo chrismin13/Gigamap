@@ -4,7 +4,7 @@ See where your disk space went and get it back, on atomic Linux (Fedora Silverbl
 
 On these systems `df` and `du` miss a lot: snapshots, OS versions, Flatpak runtimes and containers hide or double-count space. Gigamap gives one breakdown that adds up to what the disk really uses, then helps clean up safely.
 
-> Early development: a CLI for now, GTK app planned.
+> Early development: a CLI for now, GTK app planned. See [ROADMAP.md](ROADMAP.md).
 
 ## Usage
 
