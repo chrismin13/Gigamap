@@ -20,6 +20,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # Releases are static musl builds; catch libc type differences early.
+      - run: cargo check --target x86_64-unknown-linux-musl -p gigamap-cli
 
   btrfs:
     name: release build, all tests, btrfs fixture

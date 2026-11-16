@@ -1,3 +1,5 @@
 [toolchain]
 channel = "1.92.0"
 components = ["rustfmt", "clippy"]
+# Static release builds of the CLI (see .github/workflows/release.yml).
+targets = ["x86_64-unknown-linux-musl"]

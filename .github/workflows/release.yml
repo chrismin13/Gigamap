@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: rustup toolchain install && rustup target add x86_64-unknown-linux-musl
+      - run: rustup toolchain install # version and musl target from rust-toolchain.toml
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p gigamap-cli
       - name: Package

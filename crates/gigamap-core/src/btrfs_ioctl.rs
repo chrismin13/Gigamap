@@ -8,14 +8,16 @@ use std::path::PathBuf;
 
 const MAGIC: u64 = 0x94;
 
-const fn iowr(nr: u64, size: usize) -> libc::c_ulong {
-    ((3u64 << 30) | ((size as u64) << 16) | (MAGIC << 8) | nr) as libc::c_ulong
+// `libc::Ioctl` is `c_ulong` on glibc but `c_int` on musl (static builds);
+// the cast keeps the same 32 bits either way.
+const fn iowr(nr: u64, size: usize) -> libc::Ioctl {
+    ((3u64 << 30) | ((size as u64) << 16) | (MAGIC << 8) | nr) as libc::Ioctl
 }
 
-const TREE_SEARCH: libc::c_ulong = iowr(17, 4096);
-const INO_LOOKUP: libc::c_ulong = iowr(18, 4096);
-const INO_PATHS: libc::c_ulong = iowr(35, 56);
-const LOGICAL_INO_V2: libc::c_ulong = iowr(59, 56);
+const TREE_SEARCH: libc::Ioctl = iowr(17, 4096);
+const INO_LOOKUP: libc::Ioctl = iowr(18, 4096);
+const INO_PATHS: libc::Ioctl = iowr(35, 56);
+const LOGICAL_INO_V2: libc::Ioctl = iowr(59, 56);
 
 pub const ROOT_TREE: u64 = 1;
 pub const CHUNK_TREE: u64 = 3;
