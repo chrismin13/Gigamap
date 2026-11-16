@@ -6,11 +6,11 @@ How to use this: work top to bottom. Take the first unchecked item, finish it, t
 
 Verify without touching real data: read-only runs on this machine, `tests/btrfs-fixture.sh check`, the test VM (M1), or GUI screenshots (M2).
 
-## Open decisions
-- ❓ GUI structure: plain gtk4-rs + Blueprint (recommended: fewer layers, direct libadwaita) or Relm4.
-- ❓ App ID, needed for the Flatpak and settings. Suggestion: `io.github.chrismin13.Gigamap`.
-- ❓ Support regular (non-atomic) Fedora/other distros too? Recommended: yes, basic support (`/home` paths, ext4/xfs walk-only).
-- ❓ Background disk-health alerts (a small user service) in M4: yes/no.
+## Decisions
+- ❓ GUI structure: plain gtk4-rs + Blueprint (recommended) or Relm4.
+- App ID: `com.chrismin13.Gigamap`.
+- Regular (non-atomic) distros get basic support.
+- Background alerts are essential (M2). They must not duplicate GNOME/KDE low-space warnings: warn earlier or about different things, and stay quiet once the desktop's own warning applies.
 
 ## M0 Done
 - [x] Report: categories that add up to disk usage, health findings, suggestions, `--json`
@@ -51,7 +51,7 @@ More things that use space
 - [ ] Biggest and oldest files anywhere (power users): `gigamap files --largest/--oldest`.
 
 Reach
-- [ ] Regular distros (if ❓ yes): `/home` paths, non-btrfs disks in walk-only mode. ✔ Run against a Fedora Workstation container or VM.
+- [ ] Regular distros: `/home` paths, non-btrfs disks in walk-only mode. ✔ Run against a Fedora Workstation container or VM.
 - [ ] Stable `--json` for every command, documented by example in README.
 
 ## M2 GTK app (GTK4 + libadwaita)
@@ -67,6 +67,12 @@ Reach
 - [ ] Adaptive layout (narrow windows, 1280×800 Steam Deck desktop mode), dark mode, keyboard navigation.
 - [ ] 👤 Visual review against GNOME HIG, then fixes.
 
+Alerts
+- [ ] Confirm the desktops' own thresholds (GNOME housekeeping: ~5% free unless >2 GB free, again at 1%; KDE free-space notifier: ~5 GiB) and pick defaults that fire earlier, e.g. 10% or 15 GiB free.
+- [ ] `gigamap check --notify`: fast (no scan), run by a systemd user timer every 30 min; desktop notifications over D-Bus (portal in the Flatpak); at most one per kind per day; each says what to free and opens the app.
+- [ ] Alerts the desktops don't give: "could report full" risk, `/boot` nearly full (breaks updates), sudden growth (e.g. +10 GB in a day).
+- [ ] Settings page: on/off per alert, thresholds. ✔ Simulated with a nearly full fixture image.
+
 ## M3 Packaging and release
 - [ ] Static musl build of the CLI.
 - [ ] Flatpak manifest (GNOME runtime + Rust SDK extension). Inside the sandbox, run analysis on the host with `flatpak-spawn --host` (unprivileged) and the worker with `flatpak-spawn --host pkexec`. ✔ Installed Flatpak shows the same report as the CLI.
@@ -78,7 +84,6 @@ Reach
 
 ## M4 Later
 - [ ] History: keep small snapshots of reports and show what grew since last week.
-- [ ] Background alerts for low space / "could report full" (if ❓ yes).
 - [ ] Find duplicate files; optional reflink dedupe (stores identical files once) for power users.
 - [ ] Translations (gettext) and accessibility pass.
 - [ ] `ujust` recipe; propose inclusion in Universal Blue images.
