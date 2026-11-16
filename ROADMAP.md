@@ -20,7 +20,10 @@ Verify without touching real data: read-only runs on this machine, `tests/btrfs-
 - [x] Root worker over pkexec; cleanup actions with plan/apply (`clean`)
 
 ## M1 CI
-- [ ] GitHub Actions on every push and PR: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`, release build. ✔ Green run on GitHub.
+Local checks must stay fast (seconds): fmt, clippy, unit tests. Everything slow runs only in CI.
+- [ ] `scripts/check.sh`: the fast local checks. Slow tests (e.g. the worker test that scans the real disk) are `#[ignore]` locally and run in CI with `--include-ignored`. ✔ Runs in a few seconds on a warm build.
+- [ ] Pin the Rust toolchain (`rust-toolchain.toml`) so local and CI builds match.
+- [ ] GitHub Actions on every push and PR: fmt, `clippy -D warnings`, all tests, release build, `cargo deny` (known vulnerabilities, GPL-compatible licenses). ✔ Green run on GitHub.
 - [ ] CI job running `tests/btrfs-fixture.sh check` (runners have sudo; install btrfs-progs). ✔ Green run.
 - [ ] Release workflow on `v*` tags: static musl CLI tarball attached to a GitHub Release. ✔ A test tag produces a release, then delete it.
 
@@ -61,7 +64,7 @@ Reach
 ## M3 GTK app (GTK4 + libadwaita)
 Build and ship pipeline first
 - [ ] Dev environment: GTK4/libadwaita in the toolbox (`podman exec` as the user) or `flatpak-builder` with GNOME SDK 50. Crate `gigamap-gtk` opens a window. ✔ Builds and runs.
-- [ ] Flatpak manifest (GNOME runtime + Rust SDK extension), bundling the static CLI. Inside the sandbox, analysis runs on the host via `flatpak-spawn --host`, the worker via `flatpak-spawn --host pkexec`. ✔ Installed bundle shows the same report as the CLI.
+- [ ] Flatpak manifest (GNOME runtime + Rust SDK extension), bundling the static CLI. Inside the sandbox, analysis runs on the host via `flatpak-spawn --host`, the worker via `flatpak-spawn --host pkexec`. The worker launcher refuses to elevate a binary a normal user can write to (a per-user install would let any program swap it and gain root); the app steers to a system-wide install. ✔ Installed bundle shows the same report as the CLI; a user-writable copy is refused.
 - [ ] CI builds the Flatpak bundle on every push (downloadable artifact) and attaches it to the GitHub Release on tags. ✔ Green run; bundle installs.
 - [ ] Screenshot harness so agents can see the UI: app in a headless compositor (e.g. weston in the toolbox), each page captured to PNG. ✔ `scripts/screenshot.sh <page>` produces an image.
 
@@ -78,7 +81,7 @@ Pages
 
 Alerts
 - [ ] Confirm the desktops' own thresholds (GNOME housekeeping: ~5% free unless >2 GB free, again at 1%; KDE free-space notifier: ~5 GiB) and pick defaults that fire earlier, e.g. 10% or 15 GiB free.
-- [ ] `gigamap check --notify`: fast (no scan), run by a systemd user timer every 30 min; desktop notifications over D-Bus (portal in the Flatpak); at most one per kind per day; each says what to free and opens the app.
+- [ ] `gigamap check --notify`: fast (no scan), every 30 min; at most one alert per kind per day; each says what to free and opens the app. Flatpak: background portal (ask once to run at login, then a small idle process) and notification portal. CLI/RPM installs: systemd user timer and D-Bus notifications.
 - [ ] Alerts the desktops don't give: "could report full" risk, `/boot` nearly full (breaks updates), sudden growth (e.g. +10 GB in a day).
 - [ ] Settings page: on/off per alert, thresholds. ✔ Simulated with a nearly full fixture image.
 
@@ -87,7 +90,9 @@ Alerts
 - [ ] Privacy statement in README and metainfo: no telemetry, nothing leaves the machine.
 - [ ] Self-hosted Flatpak repo (`.flatpakref`) on GitHub Pages, updated by the release workflow.
 - [ ] COPR RPM with a polkit policy (clear prompt text instead of the generic one).
+- [ ] "Report a problem": copies the report and recent errors for pasting into a GitHub issue (no telemetry).
 - [ ] Security review of the worker and cleanup code; fix findings.
+- [ ] 👤 Beta: a few people on other atomic systems (Silverblue, Bluefin, Aurora) send `gigamap report --json`; fix what differs from expectations.
 - [ ] 👤 First public release.
 
 ## M5 Later

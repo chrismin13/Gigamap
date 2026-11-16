@@ -10,6 +10,7 @@ What Gigamap is and how it's built: see README.md. What to build next: ROADMAP.m
 - `gigamap-core`: no GTK, no C libraries. Read state directly; change it through each system's own tool. Open host paths via `host::Host`.
 - Cleanup: typed actions only; `apply` re-plans and re-validates. Users' files are changed as that user, never as root. The worker only applies root actions. Bump `worker::PROTOCOL` on breaking changes.
 - Never run destructive actions on the dev machine without asking.
+- Before every push run the fast local checks (`cargo fmt --check && cargo clippy -q --all-targets -- -D warnings && cargo test -q`; `scripts/check.sh` once it exists). Slow checks belong in CI only. A red CI run gets fixed before anything else.
 
 ## Dev
 - The shell runs as root: build as the user (`sudo -u chrismin13 bash -lc 'cd ~/Code/Gigamap && cargo …'`) and `chown -R chrismin13:chrismin13 .` after writing files.
