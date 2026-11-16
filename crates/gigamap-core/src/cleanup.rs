@@ -87,6 +87,9 @@ pub enum Action {
     RemovePreviousVersions { unpin: Vec<String> },
     /// Empty rpm-ostree's package list cache (`rpm-ostree cleanup -m`).
     ClearUpdateCache,
+    /// Delete btrfs snapshots on filesystem `fs` (its UUID), each named by
+    /// its subvolume UUID. Snapper's go through snapper.
+    DeleteSnapshots { fs: String, snapshots: Vec<String> },
 }
 
 /// Who has to run an action.
@@ -105,7 +108,8 @@ impl Action {
             | Action::RemoveAppData { user, .. } => Runner::User(user.clone()),
             Action::VacuumJournal { .. }
             | Action::RemovePreviousVersions { .. }
-            | Action::ClearUpdateCache => Runner::Root,
+            | Action::ClearUpdateCache
+            | Action::DeleteSnapshots { .. } => Runner::Root,
             Action::FlatpakRemoveRuntimes { installation, .. } => match installation {
                 Scope::System => Runner::Root,
                 Scope::User(u) => Runner::User(u.clone()),
@@ -188,6 +192,8 @@ fn size(host: &Host, p: &Path) -> u64 {
 pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
     let mut items = Vec::new();
     let mut steps = Vec::new();
+    // Set when freeing everything together differs from the sum of items.
+    let mut together = None;
     let (title, risk) = match action {
         Action::ClearCache { user, entries } => {
             let u = find_user(host, user)?;
@@ -453,9 +459,14 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
             }
             ("Clear saved package lists".into(), Risk::Safe)
         }
+        Action::DeleteSnapshots { fs, snapshots } => {
+            let (i, s, t) = crate::snapshots::plan_delete(host, fs, snapshots)?;
+            (items, steps, together) = (i, s, Some(t));
+            ("Delete selected snapshots".into(), Risk::Caution)
+        }
     };
     // An action either deletes or moves to the trash, never a mix.
-    let total = items.iter().map(|i| i.bytes).sum();
+    let total = together.unwrap_or_else(|| items.iter().map(|i| i.bytes).sum());
     let to_trash = steps.iter().any(|s| matches!(s, Step::Trash(_)));
     Ok(Plan {
         runner: action.runner(),

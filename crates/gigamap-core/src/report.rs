@@ -14,6 +14,7 @@ use crate::mounts;
 use crate::ostree::{self, Deployment, OsStorage};
 use crate::sample::{self, SampleOptions, SampleResult};
 use crate::scan::{self, ScanResult};
+use crate::snapshots::{self, SnapshotList};
 use crate::suggest::{self, Suggestion};
 use crate::users::{self, User};
 use crate::volumes::{self, Volume};
@@ -60,6 +61,8 @@ pub struct FsReport {
     pub sampled: Option<SampleResult>,
     /// Why sampling didn't run, if it was requested.
     pub sample_error: Option<String>,
+    /// Snapshots on this filesystem (complete only with root).
+    pub snapshots: Option<SnapshotList>,
     pub findings: Vec<Finding>,
 }
 
@@ -159,6 +162,11 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
         suggestions.extend(ostree::suggestions(d, s));
         suggest::tidy(&mut suggestions);
     }
+    // Not through `tidy`: without --root snapshot sizes are unknown (0).
+    if opts.scan {
+        suggestions.extend(snapshots::suggestion(&filesystems));
+        suggestions.sort_by(|a, b| a.risk.cmp(&b.risk).then(b.bytes.cmp(&a.bytes)));
+    }
 
     let other_volumes = volumes::other_volumes(host, &all_mounts);
     let mut findings: Vec<Finding> = other_volumes
@@ -204,6 +212,7 @@ fn build_filesystems(
                 None => (None, None),
             };
             let breakdown = scanned.map(|r| breakdown(&fs, r, sampled.as_ref()));
+            let snapshots = Some(snapshots::list(host, &fs, all_mounts, sampled.as_ref()));
             let findings = findings(&fs, breakdown.as_ref(), sampled.as_ref(), privileged);
             FsReport {
                 size: fs.device_size,
@@ -214,6 +223,7 @@ fn build_filesystems(
                 breakdown,
                 sampled,
                 sample_error,
+                snapshots,
                 findings,
                 fs,
             }

@@ -111,7 +111,8 @@ pub const CATEGORIES: &[Category] = &[
         id: "snapshots",
         name: "Snapshots & hidden storage",
         description: "Saved earlier states of your disk (snapshots) and storage areas that don't appear as normal folders",
-        patterns: &[],
+        // Where snapper's snapshots are visible; the rest aren't mounted.
+        patterns: &["/.snapshots", "/home/.snapshots", "/var/home/.snapshots"],
     },
     Category {
         id: "system",

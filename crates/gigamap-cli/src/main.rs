@@ -5,11 +5,12 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use gigamap_core::categories::CATEGORIES;
-use gigamap_core::cleanup::{self, Plan, Runner, Step};
+use gigamap_core::cleanup::{self, Action, Plan, Runner, Step};
 use gigamap_core::containers::ContainerKind;
 use gigamap_core::host::Host;
 use gigamap_core::report::{self, Finding, FsReport, Report, ReportOptions, Severity, human};
 use gigamap_core::sample::SampleOptions;
+use gigamap_core::snapshots::{self, Snapshot};
 use gigamap_core::suggest::{Risk, Suggestion};
 use gigamap_core::worker::{self, Launcher, Worker};
 
@@ -50,6 +51,8 @@ enum Command {
     Clean {
         /// What to clean (run without one to list)
         kind: Option<String>,
+        /// Only these items: for snapshots, their IDs (or `all`)
+        items: Vec<String>,
         /// Actually remove things (asks first)
         #[arg(long)]
         apply: bool,
@@ -79,7 +82,12 @@ fn main() -> Result<()> {
         elevate: cli.root && !report::running_as_root(),
     };
     match cli.command {
-        Command::Clean { kind, apply, yes } => clean(kind, apply, yes)?,
+        Command::Clean {
+            kind,
+            items,
+            apply,
+            yes,
+        } => clean(kind, items, apply, yes, how)?,
         Command::Files(args) => files::run(args, how.elevate)?,
         Command::Worker => {
             worker::serve(std::io::stdin().lock(), std::io::stdout())?;
@@ -118,13 +126,25 @@ struct How {
 }
 
 fn build_report(scan: bool, how: How) -> Result<Report> {
+    build_report_with(scan, how, &mut None)
+}
+
+fn spawn_worker() -> Result<Worker> {
+    let exe = std::env::current_exe().context("finding own executable")?;
+    Worker::spawn(&exe, Launcher::Pkexec)
+}
+
+/// Like `build_report`; when elevating, (re)uses `worker` so one password
+/// covers the whole command.
+fn build_report_with(scan: bool, how: How, worker: &mut Option<Worker>) -> Result<Report> {
     let progress = AtomicU64::new(0);
     let done = AtomicBool::new(false);
+    if how.elevate && worker.is_none() {
+        *worker = Some(spawn_worker()?);
+    }
     std::thread::scope(|s| {
         let show = scan && std::io::stderr().is_terminal();
-        let r = if how.elevate {
-            let exe = std::env::current_exe().context("finding own executable")?;
-            let mut w = Worker::spawn(&exe, Launcher::Pkexec)?;
+        let r = if let Some(w) = worker.as_mut().filter(|_| how.elevate) {
             if show {
                 s.spawn(|| show_progress(&progress, &done));
             }
@@ -384,6 +404,25 @@ fn print_fs(f: &FsReport) {
         println!();
     }
 
+    if let Some(list) = f.snapshots.as_ref().filter(|l| !l.snapshots.is_empty()) {
+        let frees: u64 = list
+            .snapshots
+            .iter()
+            .filter_map(|s| s.exclusive_bytes)
+            .sum();
+        let sized = list.snapshots.iter().any(|s| s.exclusive_bytes.is_some());
+        println!(
+            "  Snapshots: {}{}  (see `gigamap inspect snapshots`)",
+            list.snapshots.len(),
+            if sized {
+                format!("; deleting all would free at least {}", human(frees))
+            } else {
+                String::new()
+            }
+        );
+        println!();
+    }
+
     if !f.findings.is_empty() {
         println!("  Worth knowing");
         print_findings(&f.findings, "    ");
@@ -500,6 +539,7 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
         "flatpak" => print_flatpak(r),
         "containers" => print_containers(r),
         "os" => print_os(r),
+        "snapshots" => print_snapshots(r),
         _ => {}
     }
 
@@ -538,6 +578,7 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
         "trash" => "empty-trash",
         "logs" => "journal-",
         "os" => "os-",
+        "snapshots" => "snapshots",
         _ => "\0",
     };
     let related: Vec<Suggestion> = r
@@ -817,6 +858,148 @@ fn print_os(r: &Report) {
     println!();
 }
 
+fn print_snapshots(r: &Report) {
+    for f in &r.filesystems {
+        let Some(list) = &f.snapshots else { continue };
+        if list.snapshots.is_empty() && list.complete {
+            continue;
+        }
+        let name = f.fs.label.as_deref().unwrap_or(&f.fs.uuid);
+        let found = if list.complete {
+            ""
+        } else {
+            " found without --root"
+        };
+        println!(
+            "  Disk \"{name}\": {} snapshots{found}",
+            list.snapshots.len()
+        );
+        if !list.snapshots.is_empty() {
+            println!(
+                "    {:>6}  {:<16}  {:<26} {:>10}  description",
+                "ID", "taken", "made by", "frees"
+            );
+        }
+        for s in &list.snapshots {
+            print_snapshot(s);
+        }
+        if let Some(n) = &list.note {
+            note(n);
+        }
+        if list.complete && list.snapshots.iter().any(|s| s.exclusive_bytes.is_none()) {
+            note("Sizes need exact measurement (leave out --no-sample).");
+        }
+        println!();
+    }
+    note(snapshots::EXPLAIN);
+    note(
+        "\"Frees\" is what deleting only that one would free. Snapshots often share data with \
+         each other, so deleting several can free more: `gigamap clean snapshots <ID>…` shows \
+         the combined amount before anything is deleted.",
+    );
+    println!();
+}
+
+fn print_snapshot(s: &Snapshot) {
+    let mut what = Vec::new();
+    if !s.description.is_empty() {
+        what.push(format!("\"{}\"", s.description));
+    }
+    if let Some(of) = &s.of {
+        what.push(format!("copy of {}", of.display()));
+    }
+    if let snapshots::Tool::Timeshift { tags, .. } = &s.tool
+        && !tags.is_empty()
+    {
+        what.push(tags.join(", "));
+    }
+    if let snapshots::Tool::Snapper {
+        config,
+        cleanup,
+        important,
+        ..
+    } = &s.tool
+    {
+        if *important {
+            what.push("marked important".into());
+        }
+        if cleanup.is_some() && config.is_some() {
+            what.push("snapper deletes it on its own schedule".into());
+        }
+    }
+    if !s.read_only {
+        what.push("changeable".into());
+    }
+    println!(
+        "    {:>6}  {:<16}  {:<26} {:>10}  {}",
+        s.id,
+        s.created.map(snapshots::format_time).unwrap_or_default(),
+        short(&s.tool.label(), 26),
+        s.exclusive_bytes.map(human).unwrap_or_else(|| "?".into()),
+        what.join(" · ")
+    );
+    println!("            {}", s.path.display());
+    if let Some(why) = &s.in_use {
+        println!("            can't be deleted: {why}");
+    }
+}
+
+/// Narrow snapshot actions to the chosen IDs (or `all`).
+fn pick_items(report: &Report, actions: &[Action], picks: &[String]) -> Result<Vec<Action>> {
+    if picks.iter().any(|p| p == "all") {
+        return Ok(actions.to_vec());
+    }
+    let ids = picks
+        .iter()
+        .map(|p| {
+            p.parse::<u64>()
+                .with_context(|| format!("'{p}' is not a snapshot ID"))
+        })
+        .collect::<Result<Vec<u64>>>()?;
+    let mut hits = vec![0; ids.len()];
+    let mut out = Vec::new();
+    for a in actions {
+        let Action::DeleteSnapshots { fs, snapshots } = a else {
+            anyhow::bail!("choosing items only works for snapshots");
+        };
+        let listed = snapshots_on(report, fs);
+        let mut chosen = Vec::new();
+        for s in listed.iter().filter(|s| snapshots.contains(&s.uuid)) {
+            if let Some(i) = ids.iter().position(|&x| x == s.id) {
+                hits[i] += 1;
+                chosen.push(s.uuid.clone());
+            }
+        }
+        if !chosen.is_empty() {
+            out.push(Action::DeleteSnapshots {
+                fs: fs.clone(),
+                snapshots: chosen,
+            });
+        }
+    }
+    for (id, n) in ids.iter().zip(hits) {
+        match n {
+            0 => anyhow::bail!(
+                "no snapshot with ID {id} can be deleted; see `gigamap inspect snapshots --root`"
+            ),
+            1 => {}
+            _ => anyhow::bail!(
+                "ID {id} exists on more than one disk; use `all` or delete it with snapper or btrfs"
+            ),
+        }
+    }
+    Ok(out)
+}
+
+fn snapshots_on<'a>(report: &'a Report, fs_uuid: &str) -> &'a [Snapshot] {
+    report
+        .filesystems
+        .iter()
+        .find(|f| f.fs.uuid == fs_uuid)
+        .and_then(|f| f.snapshots.as_ref())
+        .map_or(&[], |l| &l.snapshots)
+}
+
 fn current_user() -> Option<String> {
     let uid = gigamap_core::users::current_uid();
     gigamap_core::users::users(&Host::default())
@@ -827,7 +1010,8 @@ fn current_user() -> Option<String> {
 
 fn print_plan(p: &Plan) {
     let who = match &p.runner {
-        Runner::Root => ", needs your password",
+        Runner::Root if !report::running_as_root() => ", needs your password",
+        Runner::Root => "",
         Runner::User(_) => "",
     };
     println!(
@@ -836,18 +1020,20 @@ fn print_plan(p: &Plan) {
         p.title,
         effect(p.bytes, p.trash_bytes)
     );
-    let mut items: Vec<_> = p.items.iter().filter(|i| i.bytes > 0).collect();
+    // Review-risk plans list everything that goes, even items freeing nothing.
+    let review = p.risk == Risk::Caution;
+    let mut items: Vec<_> = p.items.iter().filter(|i| review || i.bytes > 0).collect();
     items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
-    const SHOW: usize = 10;
-    for i in items.iter().take(SHOW) {
+    let show: usize = if review { usize::MAX } else { 10 };
+    for i in items.iter().take(show) {
         println!("      {:>10}  {}", human(i.bytes), i.label);
     }
-    if items.len() > SHOW {
-        let rest: u64 = items[SHOW..].iter().map(|i| i.bytes).sum();
+    if items.len() > show {
+        let rest: u64 = items[show..].iter().map(|i| i.bytes).sum();
         println!(
             "      {:>10}  … and {} smaller items",
             human(rest),
-            items.len() - SHOW
+            items.len() - show
         );
     }
     for st in &p.steps {
@@ -881,15 +1067,20 @@ fn effect(freed: u64, to_trash: u64) -> String {
     }
 }
 
-fn clean(kind: Option<String>, apply: bool, yes: bool) -> Result<()> {
-    // Suggestions come from a normal (unprivileged) scan; exactness isn't
-    // needed to decide what to clean, and every action re-checks itself.
-    let report = build_report(
+fn clean(kind: Option<String>, picks: Vec<String>, apply: bool, yes: bool, how: How) -> Result<()> {
+    let is_root = report::running_as_root();
+    // Finding snapshots needs root, so that kind always asks for it.
+    let elevate = how.elevate || (kind.as_deref() == Some("snapshots") && !is_root);
+    // Exact measurement isn't needed to decide what to clean, and every
+    // action re-checks (and re-measures) itself.
+    let mut worker: Option<Worker> = None;
+    let report = build_report_with(
         true,
         How {
             sample_secs: None,
-            elevate: false,
+            elevate,
         },
+        &mut worker,
     )?;
     let Some(kind) = kind else {
         if report.suggestions.is_empty() {
@@ -906,14 +1097,25 @@ fn clean(kind: Option<String>, apply: bool, yes: bool) -> Result<()> {
                 human(x.bytes)
             );
         }
+        if !report.privileged {
+            println!("Snapshots aren't listed without --root (`gigamap clean snapshots` asks).");
+        }
         return Ok(());
     };
     let Some(sugg) = report.suggestions.iter().find(|x| x.kind == kind) else {
         anyhow::bail!("nothing to clean for '{kind}'; run `gigamap clean` to list");
     };
+    let mut sugg = sugg.clone();
+    if !picks.is_empty() {
+        sugg.actions = pick_items(&report, &sugg.actions, &picks)?;
+    } else if apply && kind == "snapshots" {
+        anyhow::bail!(
+            "choose which snapshots to delete by ID: `gigamap clean snapshots <ID>… --apply` \
+             (or `all`); run it without --apply to see the IDs"
+        );
+    }
 
     let me = current_user();
-    let is_root = report::running_as_root();
     let host = Host::default();
     let mut runnable = Vec::new();
     println!("{}", sugg.title);
@@ -926,7 +1128,11 @@ fn clean(kind: Option<String>, apply: bool, yes: bool) -> Result<()> {
             Runner::Root => true, // locally if root, else via the worker
             Runner::User(u) => me.as_deref() == Some(u.as_str()),
         };
-        match cleanup::plan(&host, a) {
+        let planned = match worker.as_mut() {
+            Some(w) if a.runner() == Runner::Root && !is_root => w.plan(a),
+            _ => cleanup::plan(&host, a),
+        };
+        match planned {
             Ok(p) => {
                 print_plan(&p);
                 if ok_here {
@@ -942,10 +1148,17 @@ fn clean(kind: Option<String>, apply: bool, yes: bool) -> Result<()> {
     let total: u64 = runnable.iter().map(|p| p.bytes).sum();
     let to_trash: u64 = runnable.iter().map(|p| p.trash_bytes).sum();
     if !apply {
-        println!(
-            "Nothing has been changed. Adding --apply {}.",
-            effect(total, to_trash)
-        );
+        if kind == "snapshots" && picks.is_empty() {
+            println!(
+                "Nothing has been deleted. Pick snapshots by ID to delete them: \
+                 `gigamap clean snapshots <ID>… --apply`."
+            );
+        } else {
+            println!(
+                "Nothing has been changed. Adding --apply {}.",
+                effect(total, to_trash)
+            );
+        }
         return Ok(());
     }
     if runnable.iter().all(|p| p.steps.is_empty()) {
@@ -969,12 +1182,10 @@ fn clean(kind: Option<String>, apply: bool, yes: bool) -> Result<()> {
         }
     }
 
-    let mut worker: Option<Worker> = None;
     for p in runnable.iter().filter(|p| !p.steps.is_empty()) {
         let outcome = if p.runner == Runner::Root && !is_root {
             if worker.is_none() {
-                let exe = std::env::current_exe().context("finding own executable")?;
-                worker = Some(Worker::spawn(&exe, Launcher::Pkexec)?);
+                worker = Some(spawn_worker()?);
             }
             worker.as_mut().expect("just set").apply(&p.action)
         } else {

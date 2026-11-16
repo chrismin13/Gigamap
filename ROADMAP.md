@@ -15,6 +15,7 @@ Verify without touching real data: read-only runs on this machine, `tests/btrfs-
 - Low-space alert defaults: warn when free (space normal users can write) < clamp(10% of size, 10 GiB, 50 GiB); again when free halves; at most once a day per filesystem; watch the filesystems behind /var and /home (skip the read-only root); go quiet below 1 GiB free (GNOME's own warning: <5% and <1 GiB; KDE's: <5% and <200 MiB, both checked every minute).
 - Trash: always `~/.local/share/Trash` (not `$XDG_DATA_HOME`, which Flatpak points into the sandbox). Items on another filesystem go to its `.Trash/$uid` or `.Trash-$uid`; if neither works nothing is moved (no copying). `directorysizes` isn't written (optional cache, file managers rebuild it).
 - System versions: unpinning is part of "remove older versions" (unpin, then `rpm-ostree cleanup -r`) so the preview lists exactly what goes. Clearing rpm-ostree's package lists (`cleanup -m`) is "safe" (re-downloaded); removing versions is "review".
+- Snapshots: snapper's are deleted with `snapper --no-dbus -c <config> delete <n>` (runs inside the worker without snapperd, so the fixture can test it); all others (Timeshift, Btrfs Assistant restore backups, plain ones) with `btrfs subvolume delete --subvolid`. Timeshift's small record folder (`info.json`) stays behind; switch to `timeshift --delete` once that can be tested. Deleting needs chosen IDs (or `all`).
 
 ## M0 Done
 - [x] Report: categories that add up to disk usage, health findings, suggestions, `--json`
@@ -40,8 +41,8 @@ Operating system
 - [ ] Action: remove a leftover `rpmostree/live-apply` ref (rpm-ostree never drops it if the running version wasn't live-changed; 10 GB here). Needs `/sysroot` writable in a private mount namespace, then `rpm-ostree cleanup -b`. 👤 First real run by the owner.
 
 Snapshots
-- [ ] List snapshots from snapper, Timeshift and btrfs-assistant with name, date and "frees if deleted" (from sampling). ✔ Fixture with a snapper-style layout.
-- [ ] Action: delete selected snapshots (`snapper delete` when snapper owns them, otherwise `btrfs subvolume delete`), root, review risk. ✔ Fixture.
+- [x] List snapshots from snapper, Timeshift and btrfs-assistant with name, date and "frees if deleted" (from sampling). ✔ Fixture with a snapper-style layout.
+- [x] Action: delete selected snapshots (`snapper delete` when snapper owns them, otherwise `btrfs subvolume delete`), root, review risk. ✔ Fixture.
 
 Disk health
 - [ ] Balance action for the "could report full" problem: filtered balance in steps (dusage 0→5→10→20), progress streamed through the worker, cancellable. ✔ Fixture filled on purpose; unallocated space goes up.

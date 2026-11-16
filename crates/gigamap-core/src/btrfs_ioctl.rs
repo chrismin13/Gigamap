@@ -1,6 +1,7 @@
 //! Thin wrappers over the btrfs ioctls the sampler needs. All require root
 //! (CAP_SYS_ADMIN). Struct layouts follow `linux/btrfs.h`.
 
+use std::collections::HashMap;
 use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd};
@@ -25,6 +26,9 @@ pub const FS_TREE: u64 = 5;
 pub const FIRST_FREE_OBJECTID: u64 = 256;
 pub const LAST_FREE_OBJECTID: u64 = -256i64 as u64;
 
+pub const ROOT_TREE_DIR_OBJECTID: u64 = 6;
+
+pub const DIR_ITEM_KEY: u32 = 84;
 pub const ROOT_ITEM_KEY: u32 = 132;
 pub const ROOT_BACKREF_KEY: u32 = 144;
 pub const CHUNK_ITEM_KEY: u32 = 228;
@@ -32,6 +36,8 @@ pub const CHUNK_ITEM_KEY: u32 = 228;
 pub const BLOCK_GROUP_DATA: u64 = 1;
 pub const BLOCK_GROUP_SYSTEM: u64 = 2;
 pub const BLOCK_GROUP_METADATA: u64 = 4;
+
+pub const ROOT_SUBVOL_RDONLY: u64 = 1;
 
 fn check(ret: libc::c_int) -> io::Result<()> {
     if ret < 0 {
@@ -208,6 +214,114 @@ pub fn root_backref(fd: BorrowedFd, id: u64) -> io::Result<Option<(u64, u64, Str
     Ok(found)
 }
 
+/// What the root tree records about one subvolume.
+#[derive(Debug, Clone)]
+pub struct RootInfo {
+    pub id: u64,
+    pub flags: u64,
+    pub uuid: [u8; 16],
+    /// Set when the subvolume was made as a snapshot of another one.
+    pub parent_uuid: [u8; 16],
+    /// Set when it was received with `btrfs receive` (backups).
+    pub received_uuid: [u8; 16],
+    /// Creation time, seconds since the Unix epoch.
+    pub otime: Option<i64>,
+}
+
+/// Root items of all subvolumes (excluding the top level).
+pub fn root_items(fd: BorrowedFd) -> io::Result<Vec<RootInfo>> {
+    let mut out: Vec<RootInfo> = Vec::new();
+    tree_search(
+        fd,
+        ROOT_TREE,
+        FIRST_FREE_OBJECTID,
+        LAST_FREE_OBJECTID,
+        ROOT_ITEM_KEY,
+        |it| {
+            let d = it.data;
+            if out.last().is_some_and(|r| r.id == it.objectid) || d.len() < 216 {
+                return;
+            }
+            // The uuid/time fields only exist in the newer, longer item and
+            // are only valid when generation_v2 matches generation.
+            let v2 = d.len() >= 351 && rd_u64(d, 239) == rd_u64(d, 160);
+            let uuid = |at: usize| -> [u8; 16] {
+                if v2 {
+                    d[at..at + 16].try_into().unwrap()
+                } else {
+                    [0; 16]
+                }
+            };
+            out.push(RootInfo {
+                id: it.objectid,
+                flags: rd_u64(d, 208),
+                uuid: uuid(247),
+                parent_uuid: uuid(263),
+                received_uuid: uuid(279),
+                otime: v2.then(|| rd_u64(d, 339) as i64).filter(|t| *t > 0),
+            });
+        },
+    )?;
+    Ok(out)
+}
+
+/// The subvolume mounted when no `subvol=` option is given (what boots,
+/// on systems that roll back by switching it).
+pub fn default_subvolume(fd: BorrowedFd) -> io::Result<u64> {
+    let mut id = FS_TREE;
+    tree_search(
+        fd,
+        ROOT_TREE,
+        ROOT_TREE_DIR_OBJECTID,
+        ROOT_TREE_DIR_OBJECTID,
+        DIR_ITEM_KEY,
+        |it| {
+            let d = it.data;
+            if d.len() >= 30 {
+                let name_len = u16::from_ne_bytes([d[27], d[28]]) as usize;
+                if d.get(30..30 + name_len) == Some(b"default".as_slice()) {
+                    id = rd_u64(d, 0);
+                }
+            }
+        },
+    )?;
+    Ok(id)
+}
+
+/// Path from the top level of each subvolume in `ids` that has one
+/// (subvolumes queued for deletion don't). Includes the top level as `/`.
+pub fn subvolume_paths(fd: BorrowedFd, ids: &[u64]) -> HashMap<u64, PathBuf> {
+    fn path_of(
+        fd: BorrowedFd,
+        id: u64,
+        paths: &mut HashMap<u64, Option<PathBuf>>,
+        depth: u32,
+    ) -> Option<PathBuf> {
+        if let Some(p) = paths.get(&id) {
+            return p.clone();
+        }
+        let p = (|| {
+            if depth > 64 {
+                return None;
+            }
+            let (parent, dirid, name) = root_backref(fd, id).ok()??;
+            let parent_path = path_of(fd, parent, paths, depth + 1)?;
+            let dir = ino_lookup(fd, parent, dirid).ok()?;
+            Some(parent_path.join(dir).join(name))
+        })();
+        paths.insert(id, p.clone());
+        p
+    }
+    let mut paths = HashMap::from([(FS_TREE, Some(PathBuf::from("/")))]);
+    for &id in ids {
+        path_of(fd, id, &mut paths, 0);
+    }
+    paths
+        .into_iter()
+        .filter_map(|(id, p)| Some((id, p?)))
+        .collect()
+}
+
 #[repr(C)]
 struct InoLookupArgs {
     treeid: u64,
@@ -228,6 +342,17 @@ pub fn ino_lookup(fd: BorrowedFd, treeid: u64, objectid: u64) -> io::Result<Path
         .map(|c| c.to_string_lossy().into_owned())
         .unwrap_or_default();
     Ok(PathBuf::from(s.trim_end_matches('/')))
+}
+
+/// Id of the subvolume `fd` is in. Works without root.
+pub fn subvolume_id_of(fd: BorrowedFd) -> io::Result<u64> {
+    let mut args = Box::new(InoLookupArgs {
+        treeid: 0,
+        objectid: FIRST_FREE_OBJECTID,
+        name: [0; 4080],
+    });
+    check(unsafe { libc::ioctl(fd.as_raw_fd(), INO_LOOKUP, &mut *args) })?;
+    Ok(args.treeid)
 }
 
 #[repr(C)]
@@ -347,4 +472,16 @@ pub fn ino_paths(fd: BorrowedFd, inum: u64, bufs: &mut Buffers) -> io::Result<Ve
         }
     }
     Ok(out)
+}
+
+const SUBVOL_GETFLAGS: libc::Ioctl =
+    ((2u64 << 30) | (8u64 << 16) | (MAGIC << 8) | 25) as libc::Ioctl;
+
+/// Whether the subvolume `fd` is the root of is read-only. Works without root.
+pub fn subvolume_read_only(fd: BorrowedFd) -> io::Result<bool> {
+    let mut flags = 0u64;
+    check(unsafe { libc::ioctl(fd.as_raw_fd(), SUBVOL_GETFLAGS, &mut flags) })?;
+    // The ioctl's flag bit differs from the root item's.
+    const SUBVOL_RDONLY: u64 = 1 << 1;
+    Ok(flags & SUBVOL_RDONLY != 0)
 }

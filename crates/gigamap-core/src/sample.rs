@@ -213,7 +213,7 @@ pub fn sample(
 /// mount namespace on a throwaway thread, keep a directory fd to it, and
 /// detach the mount. Nothing is visible to the rest of the system and the
 /// mount disappears when the fd is closed.
-fn open_top_level(device: &Path) -> io::Result<OwnedFd> {
+pub(crate) fn open_top_level(device: &Path) -> io::Result<OwnedFd> {
     let device = CString::new(device.as_os_str().as_encoded_bytes())?;
     std::thread::spawn(move || -> io::Result<OwnedFd> {
         let check = |r: libc::c_int| {
@@ -264,53 +264,23 @@ struct Subvol {
 
 fn open_subvolumes(top: BorrowedFd) -> Result<HashMap<u64, Subvol>> {
     let ids = ioc::subvolume_ids(top).context("listing subvolumes")?;
-    let mut paths: HashMap<u64, Option<PathBuf>> =
-        HashMap::from([(ioc::FS_TREE, Some(PathBuf::from("/")))]);
-    fn path_of(
-        top: BorrowedFd,
-        id: u64,
-        paths: &mut HashMap<u64, Option<PathBuf>>,
-        depth: u32,
-    ) -> Option<PathBuf> {
-        if let Some(p) = paths.get(&id) {
-            return p.clone();
-        }
-        let p = (|| {
-            if depth > 64 {
-                return None;
-            }
-            let (parent, dirid, name) = ioc::root_backref(top, id).ok()??;
-            let parent_path = path_of(top, parent, paths, depth + 1)?;
-            let dir = ioc::ino_lookup(top, parent, dirid).ok()?;
-            Some(parent_path.join(dir).join(name))
-        })();
-        paths.insert(id, p.clone());
-        p
-    }
     let mut out = HashMap::new();
-    let top_dup = top.try_clone_to_owned()?;
-    out.insert(
-        ioc::FS_TREE,
-        Subvol {
-            path: PathBuf::from("/"),
-            fd: top_dup,
-        },
-    );
-    for id in ids {
-        // Subvolumes queued for deletion have no backref, so no path.
-        let Some(path) = path_of(top, id, &mut paths, 0) else {
-            continue;
-        };
-        let rel = path.strip_prefix("/").unwrap_or(&path);
-        let Ok(fd) = rustix::fs::openat(
-            top,
-            rel,
-            rustix::fs::OFlags::RDONLY
-                | rustix::fs::OFlags::DIRECTORY
-                | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::empty(),
-        ) else {
-            continue;
+    for (id, path) in ioc::subvolume_paths(top, &ids) {
+        let fd = if id == ioc::FS_TREE {
+            top.try_clone_to_owned()?
+        } else {
+            let rel = path.strip_prefix("/").unwrap_or(&path);
+            let Ok(fd) = rustix::fs::openat(
+                top,
+                rel,
+                rustix::fs::OFlags::RDONLY
+                    | rustix::fs::OFlags::DIRECTORY
+                    | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            ) else {
+                continue;
+            };
+            fd
         };
         out.insert(id, Subvol { path, fd });
     }
@@ -318,7 +288,7 @@ fn open_subvolumes(top: BorrowedFd) -> Result<HashMap<u64, Subvol>> {
 }
 
 /// Host path for a path inside the filesystem, via the mounts the scanner uses.
-fn to_host(roots: &[ScanRoot], fs_path: &Path) -> Option<PathBuf> {
+pub(crate) fn to_host(roots: &[ScanRoot], fs_path: &Path) -> Option<PathBuf> {
     roots
         .iter()
         .filter(|r| fs_path.starts_with(&r.fs_root))
@@ -484,10 +454,10 @@ impl Ctx<'_> {
     }
 }
 
-struct SplitMix(u64);
+pub(crate) struct SplitMix(pub(crate) u64);
 
 impl SplitMix {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);

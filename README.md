@@ -15,6 +15,7 @@ gigamap report --root     # asks for your password: exact sizes, snapshots
 gigamap inspect <what>    # look inside one category (no argument lists them)
 gigamap clean             # what can be freed
 gigamap clean <kind>      # preview; add --apply to do it (asks first)
+gigamap clean snapshots <ID>… --apply   # delete chosen snapshots (IDs from the preview)
 gigamap files [folder]    # biggest and oldest single files (--unused, -n, --min-size)
 ```
 
