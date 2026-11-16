@@ -10,6 +10,7 @@ pub mod categories;
 pub mod cleanup;
 pub mod containers;
 pub mod du;
+pub mod files;
 pub mod flatpak;
 pub mod host;
 pub mod keyfile;

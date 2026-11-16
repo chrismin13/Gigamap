@@ -13,6 +13,8 @@ use gigamap_core::sample::SampleOptions;
 use gigamap_core::suggest::{Risk, Suggestion};
 use gigamap_core::worker::{self, Launcher, Worker};
 
+mod files;
+
 #[derive(Parser)]
 #[command(
     name = "gigamap",
@@ -66,6 +68,8 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// List the biggest and oldest single files (default: your home folder)
+    Files(files::FilesArgs),
 }
 
 fn main() -> Result<()> {
@@ -76,6 +80,7 @@ fn main() -> Result<()> {
     };
     match cli.command {
         Command::Clean { kind, apply, yes } => clean(kind, apply, yes)?,
+        Command::Files(args) => files::run(args, how.elevate)?,
         Command::Worker => {
             worker::serve(std::io::stdin().lock(), std::io::stdout())?;
         }
@@ -476,6 +481,7 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
                 folders.len() - limit
             );
         }
+        println!("    Biggest and oldest single files in one: gigamap files <folder>");
         println!();
     }
 

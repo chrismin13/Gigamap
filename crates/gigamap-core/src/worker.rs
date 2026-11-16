@@ -21,6 +21,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::cleanup::{self, Action, Outcome, Plan, Runner};
+use crate::files::{self, FilesOptions, FilesResult};
 use crate::host::Host;
 use crate::report::{self, Report, ReportOptions};
 use crate::sample::SampleOptions;
@@ -41,6 +42,9 @@ pub enum Request {
     /// Re-plan and carry out a system-wide (root) action. Actions on a
     /// user's files are refused here; the app runs those as the user.
     Apply { action: Action },
+    /// Biggest and oldest files. Read-only: only names, sizes and dates
+    /// come back.
+    Files { options: FilesOptions },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -64,6 +68,9 @@ pub enum Response {
     },
     Applied {
         outcome: Outcome,
+    },
+    Files {
+        result: Box<FilesResult>,
     },
     Error {
         message: String,
@@ -121,6 +128,24 @@ pub fn serve(input: impl BufRead, output: impl Write + Send) -> Result<()> {
                     })?,
                 }
             }
+            Request::Files { options } => {
+                let result = with_progress(&send, |progress| {
+                    files::find(
+                        &Host::default(),
+                        &options,
+                        &crate::mounts::read_mounts()?,
+                        progress,
+                    )
+                });
+                match result {
+                    Ok(result) => send(&Response::Files {
+                        result: Box::new(result),
+                    })?,
+                    Err(e) => send(&Response::Error {
+                        message: format!("{e:#}"),
+                    })?,
+                }
+            }
             Request::Report { scan, sample_secs } => {
                 let opts = ReportOptions {
                     scan,
@@ -156,6 +181,28 @@ pub fn serve(input: impl BufRead, output: impl Write + Send) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Run `work`, sending its progress every 200 ms meanwhile.
+fn with_progress<T>(
+    send: &(impl Fn(&Response) -> io::Result<()> + Sync),
+    work: impl FnOnce(&AtomicU64) -> T,
+) -> T {
+    let progress = AtomicU64::new(0);
+    let done = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !done.load(Relaxed) {
+                std::thread::sleep(Duration::from_millis(200));
+                let _ = send(&Response::Progress {
+                    files: progress.load(Relaxed),
+                });
+            }
+        });
+        let r = work(&progress);
+        done.store(true, Relaxed);
+        r
+    })
 }
 
 /// How to start the worker.
@@ -248,6 +295,25 @@ impl Worker {
             match self.recv()? {
                 Response::Progress { files } => on_progress(files),
                 Response::Report { report } => return Ok(*report),
+                Response::Error { message } => bail!("worker: {message}"),
+                other => bail!("unexpected reply from worker: {other:?}"),
+            }
+        }
+    }
+
+    /// Find the biggest and oldest files as root (see [`files::find`]).
+    pub fn files(
+        &mut self,
+        options: &FilesOptions,
+        mut on_progress: impl FnMut(u64),
+    ) -> Result<FilesResult> {
+        self.send(&Request::Files {
+            options: options.clone(),
+        })?;
+        loop {
+            match self.recv()? {
+                Response::Progress { files } => on_progress(files),
+                Response::Files { result } => return Ok(*result),
                 Response::Error { message } => bail!("worker: {message}"),
                 other => bail!("unexpected reply from worker: {other:?}"),
             }

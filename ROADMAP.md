@@ -57,7 +57,7 @@ More things that use space
 - [ ] Virtual machine disks: real vs. apparent size of sparse images; which VM owns each.
 - [ ] Docker (rootful and rootless), alongside podman.
 - [ ] Crash dumps (`/var/lib/systemd/coredump`), thumbnails, browser caches.
-- [ ] Biggest and oldest files anywhere (power users): `gigamap files --largest/--oldest`.
+- [x] Biggest and oldest files anywhere (power users): `gigamap files --largest/--oldest`.
 
 Reach
 - [ ] Regular distros: `/home` paths; non-btrfs main disk in walk-only mode. ✔ Run inside a Fedora Workstation container.
