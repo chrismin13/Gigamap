@@ -29,7 +29,7 @@ jobs:
           # Must run on any distro: no shared libraries at all.
           file "$name/gigamap" | tee /dev/stderr | grep -q 'static'
           "$name/gigamap" --help >/dev/null
-          tar czf "$name.tar.gz" "$name"
+          tar czf "$name.tar.gz" --owner=0 --group=0 --numeric-owner "$name"
           sha256sum "$name.tar.gz" >"$name.tar.gz.sha256"
           echo "NAME=$name" >>"$GITHUB_ENV"
       - name: Publish

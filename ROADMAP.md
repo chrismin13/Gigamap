@@ -23,11 +23,11 @@ Verify without touching real data: read-only runs on this machine, `tests/btrfs-
 
 ## M1 CI
 Local checks must stay fast (seconds): fmt, clippy, unit tests. Everything slow runs only in CI.
-- [ ] `scripts/check.sh`: the fast local checks. Slow tests (e.g. the worker test that scans the real disk) are `#[ignore]` locally and run in CI with `--include-ignored`. ✔ Runs in a few seconds on a warm build.
-- [ ] Pin the Rust toolchain (`rust-toolchain.toml`) so local and CI builds match.
-- [ ] GitHub Actions on every push and PR: fmt, `clippy -D warnings`, all tests, release build, `cargo deny` (known vulnerabilities, GPL-compatible licenses). ✔ Green run on GitHub.
-- [ ] CI job running `tests/btrfs-fixture.sh check` (runners have sudo; install btrfs-progs). ✔ Green run.
-- [ ] Release workflow on `v*` tags: static musl CLI tarball attached to a GitHub Release. ✔ A test tag produces a release, then delete it.
+- [x] `scripts/check.sh`: the fast local checks. Slow tests (e.g. the worker test that scans the real disk) are `#[ignore]` locally and run in CI with `--include-ignored`. ✔ Runs in a few seconds on a warm build.
+- [x] Pin the Rust toolchain (`rust-toolchain.toml`) so local and CI builds match.
+- [x] GitHub Actions on every push and PR: fmt, `clippy -D warnings`, all tests, release build, `cargo deny` (known vulnerabilities, GPL-compatible licenses). ✔ Green run on GitHub.
+- [x] CI job running `tests/btrfs-fixture.sh check` (runners have sudo; install btrfs-progs). ✔ Green run.
+- [x] Release workflow on `v*` tags: static musl CLI tarball attached to a GitHub Release. ✔ A test tag produces a release, then delete it.
 
 ## M2 CLI/core complete
 Every item: a provider in `gigamap-core`, shown in `report`/`inspect`, actions in `cleanup`, plain wording.
