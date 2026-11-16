@@ -7,7 +7,7 @@ How to use this: work top to bottom. Take the first unchecked item, finish it, t
 Verify without touching real data: read-only runs on this machine, `tests/btrfs-fixture.sh check`, the test VM (M1), or GUI screenshots (M2).
 
 ## Decisions
-- ❓ GUI structure: plain gtk4-rs + Blueprint (recommended) or Relm4.
+- GUI: plain gtk4-rs with Blueprint layouts.
 - App ID: `com.chrismin13.Gigamap`.
 - Regular (non-atomic) distros get basic support.
 - Background alerts are essential (M2). They must not duplicate GNOME/KDE low-space warnings: warn earlier or about different things, and stay quiet once the desktop's own warning applies.
