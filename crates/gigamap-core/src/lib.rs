@@ -19,6 +19,7 @@ pub mod report;
 pub mod sample;
 pub mod scan;
 pub mod suggest;
+pub mod trash;
 pub mod users;
 pub mod volumes;
 pub mod worker;

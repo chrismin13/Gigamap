@@ -10,6 +10,8 @@
 //! - Actions on a user's own files run *as that user*, so a root process
 //!   never deletes inside a home folder. Only system-wide actions need root.
 //! - Changes go through each system's own tool where one exists.
+//! - Personal data (things a user made or set up) goes to the trash instead
+//!   of being deleted, so it can be restored; caches and logs are deleted.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -23,6 +25,7 @@ use crate::du;
 use crate::flatpak::{self, RefKind};
 use crate::host::Host;
 use crate::suggest::Risk;
+use crate::trash;
 use crate::users::{self, User};
 
 const MIB: u64 = 1 << 20;
@@ -60,7 +63,8 @@ pub enum Action {
     },
     /// Permanently delete everything in a user's trash.
     EmptyTrash { user: String },
-    /// Delete ~/.var/app/<id> folders of Flatpak apps that aren't installed.
+    /// Move ~/.var/app/<id> folders of Flatpak apps that aren't installed to
+    /// the user's trash.
     RemoveAppData { user: String, app_ids: Vec<String> },
     /// Trim the systemd journal to `keep_bytes`.
     VacuumJournal { keep_bytes: u64 },
@@ -109,6 +113,8 @@ pub enum Step {
     RemoveTree(PathBuf),
     /// Run a command (argv).
     Run(Vec<String>),
+    /// Move a file or folder to the trash of the user running the action.
+    Trash(PathBuf),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -123,8 +129,11 @@ pub struct Plan {
     pub title: String,
     pub risk: Risk,
     pub runner: Runner,
-    /// Estimated bytes freed.
+    /// Estimated bytes freed right away.
     pub bytes: u64,
+    /// Estimated bytes moved to the trash: freed only once it's emptied.
+    #[serde(default)]
+    pub trash_bytes: u64,
     pub items: Vec<PlanItem>,
     pub steps: Vec<Step>,
 }
@@ -238,10 +247,10 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
                     bytes: size(host, &p),
                     label: p.display().to_string(),
                 });
-                steps.push(Step::RemoveTree(p));
+                steps.push(Step::Trash(p));
             }
             (
-                format!("Remove {user}'s data from uninstalled apps"),
+                format!("Move {user}'s data from uninstalled apps to the trash"),
                 Risk::Caution,
             )
         }
@@ -370,12 +379,16 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
             )
         }
     };
+    // An action either deletes or moves to the trash, never a mix.
+    let total = items.iter().map(|i| i.bytes).sum();
+    let to_trash = steps.iter().any(|s| matches!(s, Step::Trash(_)));
     Ok(Plan {
         runner: action.runner(),
         action: action.clone(),
         title,
         risk,
-        bytes: items.iter().map(|i| i.bytes).sum(),
+        bytes: if to_trash { 0 } else { total },
+        trash_bytes: if to_trash { total } else { 0 },
         items,
         steps,
     })
@@ -441,6 +454,7 @@ fn run_step(host: &Host, step: &Step) -> Result<()> {
         }
         // std's remove_dir_all doesn't follow symlinks (and is race-safe on Linux).
         Step::RemoveTree(p) => Ok(remove_any(&host.path(p))?),
+        Step::Trash(p) => trash::put(host, p).map(drop),
         Step::Run(argv) => {
             let status = Command::new(&argv[0])
                 .args(&argv[1..])

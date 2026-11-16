@@ -30,7 +30,7 @@ pub struct Suggestion {
     pub title: String,
     pub detail: String,
     pub risk: Risk,
-    /// Estimated bytes freed.
+    /// Estimated bytes freed (for things moved to the trash: once it's emptied).
     pub bytes: u64,
     /// What would be removed (refs, paths, image names…).
     pub items: Vec<String>,
@@ -168,7 +168,8 @@ fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
             ),
             detail: "Settings and files kept by apps that are no longer installed. If you \
                      reinstalled one, it would pick up where it left off; removing this \
-                     means it would start fresh."
+                     means it would start fresh. It goes to the Trash, so you can restore \
+                     it; the space is freed once you empty the trash."
                 .into(),
             risk: Risk::Caution,
             bytes: f.leftover_data.iter().map(|l| l.bytes).sum(),

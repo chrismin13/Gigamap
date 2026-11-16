@@ -22,7 +22,7 @@ gigamap clean <kind>      # preview; add --apply to do it (asks first)
 - `gigamap-core`: all the logic, no GUI and no C libraries. `gigamap-cli`: the `gigamap` command.
 - Exact sizes (root only) come from sampling random disk locations and asking btrfs which files use them, like btdu. This covers compression, shared copies and hidden snapshots.
 - Root work happens in `gigamap worker`, started with `pkexec` and spoken to over stdin/stdout. It only accepts a fixed set of typed requests and exits when the app closes.
-- Cleanups are typed actions that are re-checked right before running. Your own files are changed as you, never as root.
+- Cleanups are typed actions that are re-checked right before running. Your own files are changed as you, never as root. Personal data goes to the Trash instead of being deleted.
 
 ## License
 

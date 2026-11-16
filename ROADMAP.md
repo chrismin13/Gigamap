@@ -13,6 +13,7 @@ Verify without touching real data: read-only runs on this machine, `tests/btrfs-
 - Background alerts are essential. They must not duplicate GNOME/KDE low-space warnings: warn earlier or about different things, and stay quiet once the desktop's own warning applies.
 - No test VM. Anything that changes the real system is first run by the owner (👤).
 - Low-space alert defaults: warn when free (space normal users can write) < clamp(10% of size, 10 GiB, 50 GiB); again when free halves; at most once a day per filesystem; watch the filesystems behind /var and /home (skip the read-only root); go quiet below 1 GiB free (GNOME's own warning: <5% and <1 GiB; KDE's: <5% and <200 MiB, both checked every minute).
+- Trash: always `~/.local/share/Trash` (not `$XDG_DATA_HOME`, which Flatpak points into the sandbox). Items on another filesystem go to its `.Trash/$uid` or `.Trash-$uid`; if neither works nothing is moved (no copying). `directorysizes` isn't written (optional cache, file managers rebuild it).
 
 ## M0 Done
 - [x] Report: categories that add up to disk usage, health findings, suggestions, `--json`
@@ -45,7 +46,7 @@ Disk health
 - [ ] Warn when the disk is >90% full or metadata >75%, with what to do.
 
 Safer cleanup
-- [ ] Personal data (e.g. leftover app data) goes to the trash instead of being deleted, using the freedesktop trash format directly; caches and temporary files are still deleted. ✔ Fake-home test: item appears in Trash with a valid `.trashinfo`.
+- [x] Personal data (e.g. leftover app data) goes to the trash instead of being deleted, using the freedesktop trash format directly; caches and temporary files are still deleted. ✔ Fake-home test: item appears in Trash with a valid `.trashinfo`.
 
 Exact numbers everywhere
 - [ ] Sampler attributes samples to items (each Flatpak ref, container, top folder) so `inspect` shows exact "frees" with `--root`. ✔ Fixture, and real disk totals add up.

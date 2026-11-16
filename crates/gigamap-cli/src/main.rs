@@ -391,8 +391,8 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
-const RISK_LEGEND: &str =
-    "safe = nothing you'd miss · review = check the list first, it can't be undone";
+const RISK_LEGEND: &str = "safe = nothing you'd miss · review = check the list first; \
+     personal files go to the Trash, the rest can't be undone";
 
 fn risk_label(r: Risk) -> &'static str {
     match r {
@@ -671,10 +671,10 @@ fn print_plan(p: &Plan) {
         Runner::User(_) => "",
     };
     println!(
-        "  [{}] {}  (frees about {}{who})",
+        "  [{}] {}  ({}{who})",
         risk_label(p.risk).trim_end(),
         p.title,
-        human(p.bytes)
+        effect(p.bytes, p.trash_bytes)
     );
     let mut items: Vec<_> = p.items.iter().filter(|i| i.bytes > 0).collect();
     items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
@@ -694,11 +694,30 @@ fn print_plan(p: &Plan) {
         match st {
             Step::Run(argv) => println!("      runs: {}", argv.join(" ")),
             Step::RemoveContents(d) => println!("      empties: {}", d.display()),
-            Step::RemoveTree(_) => {}
+            Step::RemoveTree(_) | Step::Trash(_) => {}
         }
+    }
+    if p.trash_bytes > 0 {
+        println!(
+            "      These go to the Trash: you can restore them from there. \
+             The space is freed once you empty the trash."
+        );
     }
     if p.steps.is_empty() {
         println!("      nothing to do");
+    }
+}
+
+/// "frees about X", "moves Y to the Trash", or both.
+fn effect(freed: u64, to_trash: u64) -> String {
+    match (freed, to_trash) {
+        (_, 0) => format!("frees about {}", human(freed)),
+        (0, t) => format!("moves {} to the Trash", human(t)),
+        (f, t) => format!(
+            "frees about {} and moves {} to the Trash",
+            human(f),
+            human(t)
+        ),
     }
 }
 
@@ -761,10 +780,11 @@ fn clean(kind: Option<String>, apply: bool, yes: bool) -> Result<()> {
         println!();
     }
     let total: u64 = runnable.iter().map(|p| p.bytes).sum();
+    let to_trash: u64 = runnable.iter().map(|p| p.trash_bytes).sum();
     if !apply {
         println!(
-            "Nothing has been deleted. Add --apply to free about {}.",
-            human(total)
+            "Nothing has been changed. Adding --apply {}.",
+            effect(total, to_trash)
         );
         return Ok(());
     }
@@ -776,7 +796,11 @@ fn clean(kind: Option<String>, apply: bool, yes: bool) -> Result<()> {
         if !std::io::stdin().is_terminal() {
             anyhow::bail!("not deleting anything without confirmation; add --yes to confirm");
         }
-        eprint!("Delete the above to free about {}? [y/N] ", human(total));
+        if to_trash == 0 {
+            eprint!("Delete the above to free about {}? [y/N] ", human(total));
+        } else {
+            eprint!("Go ahead? This {}. [y/N] ", effect(total, to_trash));
+        }
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if !matches!(answer.trim(), "y" | "Y" | "yes") {
@@ -805,6 +829,12 @@ fn clean(kind: Option<String>, apply: bool, yes: bool) -> Result<()> {
                 }
                 let mark = if o.ok() { "✓" } else { "⚠" };
                 println!("{mark} {}", o.plan.title);
+                if o.plan.trash_bytes > 0 && o.results.iter().any(|r| r.ok) {
+                    println!(
+                        "  Restore it from the Trash if you need it; empty the trash to \
+                         free the space."
+                    );
+                }
             }
             Err(e) => println!("✗ {}: {e:#}", p.title),
         }

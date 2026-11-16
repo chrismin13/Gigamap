@@ -26,7 +26,7 @@ use crate::report::{self, Report, ReportOptions};
 use crate::sample::SampleOptions;
 
 /// Bump when requests or responses change incompatibly.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
