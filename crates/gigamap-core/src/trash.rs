@@ -24,9 +24,10 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use rustix::fs::{AtFlags, CWD, RenameFlags, StatxFlags};
+use rustix::fs::{CWD, RenameFlags};
 
 use crate::host::Host;
+use crate::mounts::place;
 use crate::users;
 
 /// A user's home trash (host path).
@@ -81,12 +82,6 @@ fn put_for(host: &Host, home: &Path, uid: u32, item: &Path) -> Result<Option<Pat
     move_into(&dir, &local, name, relative.as_os_str())
         .map(Some)
         .with_context(|| format!("moving {} to {}", item.display(), dir.display()))
-}
-
-/// Mount and device of a path: a rename only works within one of these.
-fn place(p: &Path) -> io::Result<(u32, u32, u64)> {
-    let st = rustix::fs::statx(CWD, p, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::MNT_ID)?;
-    Ok((st.stx_dev_major, st.stx_dev_minor, st.stx_mnt_id))
 }
 
 /// The topmost folder above `dir` (inclusive) that is still on the same

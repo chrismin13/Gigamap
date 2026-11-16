@@ -24,6 +24,8 @@ use crate::containers;
 use crate::du;
 use crate::flatpak::{self, RefKind};
 use crate::host::Host;
+use crate::mounts;
+use crate::remove;
 use crate::suggest::Risk;
 use crate::trash;
 use crate::users::{self, User};
@@ -35,6 +37,7 @@ const MIB: u64 = 1 << 20;
 /// Clearing "all caches" leaves these alone.
 const LIVE_CACHE_ENTRIES: &[&str] = &[
     ".dbus-proxy",
+    "doc", // Flatpak document portal: the user's real files, shared with apps
     ".flatpak",
     ".flatpak-helper",
     "flatpak",
@@ -194,6 +197,13 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
                     e.iter().filter(|n| present.contains(n)).cloned().collect()
                 }
             };
+            // Anything mounted here (another disk, a bind mount, a FUSE
+            // filesystem like the document portal) isn't cache: leave it out.
+            let here = mounts::place(&host.path(&dir)).ok();
+            let names: Vec<String> = names
+                .into_iter()
+                .filter(|n| here.is_some() && mounts::place(&host.path(&dir.join(n))).ok() == here)
+                .collect();
             for n in names {
                 let p = dir.join(&n);
                 items.push(PlanItem {
@@ -442,18 +452,9 @@ pub fn apply(host: &Host, action: &Action) -> Result<Outcome> {
 
 fn run_step(host: &Host, step: &Step) -> Result<()> {
     match step {
-        Step::RemoveContents(dir) => {
-            let local = host.path(dir);
-            let mut first_err = None;
-            for e in fs::read_dir(&local)?.flatten() {
-                if let Err(err) = remove_any(&e.path()) {
-                    first_err.get_or_insert(err);
-                }
-            }
-            first_err.map_or(Ok(()), |e| Err(e.into()))
-        }
-        // std's remove_dir_all doesn't follow symlinks (and is race-safe on Linux).
-        Step::RemoveTree(p) => Ok(remove_any(&host.path(p))?),
+        // Neither follows symlinks nor leaves the disk/mount it starts on.
+        Step::RemoveContents(dir) => Ok(remove::remove_contents(&host.path(dir))?),
+        Step::RemoveTree(p) => Ok(remove::remove_tree(&host.path(p))?),
         Step::Trash(p) => trash::put(host, p).map(drop),
         Step::Run(argv) => {
             let status = Command::new(&argv[0])
@@ -465,15 +466,6 @@ fn run_step(host: &Host, step: &Step) -> Result<()> {
             }
             Ok(())
         }
-    }
-}
-
-fn remove_any(p: &Path) -> std::io::Result<()> {
-    match fs::symlink_metadata(p) {
-        Ok(md) if md.is_dir() => fs::remove_dir_all(p),
-        Ok(_) => fs::remove_file(p),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
     }
 }
 
@@ -515,6 +507,11 @@ mod tests {
         fs::write(home.join("Documents/keep.txt"), b"precious").unwrap();
         // A symlink inside the cache pointing at real data must not be followed.
         symlink(home.join("Documents"), home.join(".cache/link-to-docs")).unwrap();
+        symlink(
+            home.join("Documents"),
+            home.join(".cache/pip/x/nested-link"),
+        )
+        .unwrap();
         (root.clone(), Host::new(root))
     }
 

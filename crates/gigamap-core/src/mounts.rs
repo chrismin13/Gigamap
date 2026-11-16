@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,17 @@ pub struct Mount {
     pub source: String,
     pub options: String,
     pub super_options: String,
+}
+
+/// Device and mount a path is on (a symlink itself, not its target). A
+/// rename works only within one place, and a cleanup never deletes across
+/// places.
+pub type Place = (u32, u32, u64);
+
+pub fn place(p: &Path) -> std::io::Result<Place> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags};
+    let st = rustix::fs::statx(CWD, p, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::MNT_ID)?;
+    Ok((st.stx_dev_major, st.stx_dev_minor, st.stx_mnt_id))
 }
 
 pub fn read_mounts() -> Result<Vec<Mount>> {

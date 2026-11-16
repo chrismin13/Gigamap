@@ -15,6 +15,7 @@ pub mod host;
 pub mod keyfile;
 pub mod mounts;
 pub mod ostree;
+pub mod remove;
 pub mod report;
 pub mod sample;
 pub mod scan;
