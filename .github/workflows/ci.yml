@@ -1,0 +1,47 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+# Plain `cargo` commands cover the workspace's default members. GTK crates
+# stay out of those and get their own job (they need the GNOME libraries).
+jobs:
+  check:
+    name: fmt, clippy, unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install # version from rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+
+  btrfs:
+    name: release build, all tests, btrfs fixture
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y btrfs-progs btrfs-compsize
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+      # Slow tests (#[ignore]) need a btrfs mount; the runner's own disk is ext4.
+      - name: All tests, including slow ones, against the fixture
+        run: |
+          sudo tests/btrfs-fixture.sh up "$RUNNER_TEMP/fixture"
+          trap 'sudo tests/btrfs-fixture.sh down "$RUNNER_TEMP/fixture"' EXIT
+          cargo test --release -- --include-ignored
+      - name: Exact measurement matches the fixture
+        run: sudo tests/btrfs-fixture.sh check "$RUNNER_TEMP/fixture"
+
+  deny:
+    name: cargo deny (vulnerabilities, licenses)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: EmbarkStudios/cargo-deny-action@v2

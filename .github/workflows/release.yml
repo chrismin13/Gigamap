@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: write
+
+jobs:
+  cli:
+    name: static CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install && rustup target add x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p gigamap-cli
+      - name: Package
+        run: |
+          name="gigamap-${GITHUB_REF_NAME}-x86_64-linux"
+          mkdir "$name"
+          cp target/x86_64-unknown-linux-musl/release/gigamap README.md LICENSE "$name/"
+          strip "$name/gigamap"
+          # Must run on any distro: no shared libraries at all.
+          file "$name/gigamap" | tee /dev/stderr | grep -q 'static'
+          "$name/gigamap" --help >/dev/null
+          tar czf "$name.tar.gz" "$name"
+          sha256sum "$name.tar.gz" >"$name.tar.gz.sha256"
+          echo "NAME=$name" >>"$GITHUB_ENV"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=$([[ "$GITHUB_REF_NAME" == *-* ]] && echo --prerelease || true)
+          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes $pre \
+            "$NAME.tar.gz" "$NAME.tar.gz.sha256"

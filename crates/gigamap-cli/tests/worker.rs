@@ -5,7 +5,10 @@ use std::path::Path;
 
 use gigamap_core::worker::{Launcher, Worker};
 
+// Slow (scans every btrfs disk) and needs a btrfs mount: CI runs it with
+// `--include-ignored` next to the fixture.
 #[test]
+#[ignore]
 fn worker_serves_reports_over_the_protocol() {
     let exe = Path::new(env!("CARGO_BIN_EXE_gigamap"));
     let mut w = Worker::spawn(exe, Launcher::Direct).expect("worker starts");
