@@ -12,6 +12,7 @@ Verify without touching real data: read-only runs on this machine, `tests/btrfs-
 - Regular (non-atomic) distros get basic support.
 - Background alerts are essential. They must not duplicate GNOME/KDE low-space warnings: warn earlier or about different things, and stay quiet once the desktop's own warning applies.
 - No test VM. Anything that changes the real system is first run by the owner (👤).
+- Low-space alert defaults: warn when free (space normal users can write) < clamp(10% of size, 10 GiB, 50 GiB); again when free halves; at most once a day per filesystem; watch the filesystems behind /var and /home (skip the read-only root); go quiet below 1 GiB free (GNOME's own warning: <5% and <1 GiB; KDE's: <5% and <200 MiB, both checked every minute).
 
 ## M0 Done
 - [x] Report: categories that add up to disk usage, health findings, suggestions, `--json`
@@ -80,7 +81,7 @@ Pages
 - [ ] 👤 Visual review against GNOME HIG, then fixes.
 
 Alerts
-- [ ] Confirm the desktops' own thresholds (GNOME housekeeping: ~5% free unless >2 GB free, again at 1%; KDE free-space notifier: ~5 GiB) and pick defaults that fire earlier, e.g. 10% or 15 GiB free.
+- [x] Confirm the desktops' own thresholds (GNOME housekeeping: ~5% free unless >2 GB free, again at 1%; KDE free-space notifier: ~5 GiB) and pick defaults that fire earlier, e.g. 10% or 15 GiB free.
 - [ ] `gigamap check --notify`: fast (no scan), every 30 min; at most one alert per kind per day; each says what to free and opens the app. Flatpak: background portal (ask once to run at login, then a small idle process) and notification portal. CLI/RPM installs: systemd user timer and D-Bus notifications.
 - [ ] Alerts the desktops don't give: "could report full" risk, `/boot` nearly full (breaks updates), sudden growth (e.g. +10 GB in a day).
 - [ ] Settings page: on/off per alert, thresholds. ✔ Simulated with a nearly full fixture image.
