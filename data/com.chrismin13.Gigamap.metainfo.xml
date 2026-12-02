@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.chrismin13.Gigamap</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Gigamap</name>
+  <summary>See where your disk space went and get it back</summary>
+
+  <developer id="com.chrismin13">
+    <name>Christos Miniotis</name>
+  </developer>
+
+  <description>
+    <p>
+      Gigamap shows what is using your disk space and helps you clean it up
+      safely, built for atomic Linux desktops such as Fedora Silverblue,
+      Kinoite, Bazzite, and Universal Blue.
+    </p>
+    <p>
+      Standard tools often miss or double-count space taken by system versions,
+      btrfs snapshots, Flatpak runtimes, and containers. Gigamap gives you one
+      clear breakdown that adds up to what the disk actually uses.
+    </p>
+    <ul>
+      <li>Breaks down your disk into plain categories: your files, apps, operating system versions, containers, games, caches, and snapshots.</li>
+      <li>Measures exact on-disk sizes on btrfs — accounting for compression, shared copies, and hidden snapshots — when unlocked with administrator access.</li>
+      <li>Shows what can be freed safely, previews every change first, and moves personal data to the Trash instead of deleting it outright.</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">com.chrismin13.Gigamap.desktop</launchable>
+
+  <url type="homepage">https://github.com/chrismin13/Gigamap</url>
+  <url type="bugtracker">https://github.com/chrismin13/Gigamap/issues</url>
+  <url type="vcs-browser">https://github.com/chrismin13/Gigamap</url>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#3584e4</color>
+    <color type="primary" scheme_preference="dark">#1c71d8</color>
+  </branding>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Disk usage breakdown and cleanup overview</caption>
+      <image type="source" width="1000" height="720">https://raw.githubusercontent.com/chrismin13/Gigamap/main/data/screenshots/overview.png</image>
+    </screenshot>
+    <screenshot environment="gnome:dark">
+      <caption>Disk usage breakdown in dark mode</caption>
+      <image type="source" width="1000" height="720">https://raw.githubusercontent.com/chrismin13/Gigamap/main/data/screenshots/overview-dark.png</image>
+    </screenshot>
+  </screenshots>
+
+  <categories>
+    <category>System</category>
+    <category>Filesystem</category>
+  </categories>
+
+  <keywords>
+    <keyword>disk</keyword>
+    <keyword>storage</keyword>
+    <keyword>space</keyword>
+    <keyword>btrfs</keyword>
+    <keyword>ostree</keyword>
+    <keyword>flatpak</keyword>
+    <keyword>snapshots</keyword>
+    <keyword>cleanup</keyword>
+  </keywords>
+
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+    <control>touch</control>
+  </recommends>
+
+  <content_rating type="oars-1.1" />
+
+  <releases>
+    <release version="0.1.0" date="2026-12-02">
+      <description>
+        <p>Initial development preview.</p>
+      </description>
+    </release>
+  </releases>
+</component>

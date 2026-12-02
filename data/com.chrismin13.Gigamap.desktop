@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Gigamap
+GenericName=Disk Space Analyzer
+Comment=See where your disk space went and get it back
+Exec=gigamap-gtk
+Icon=com.chrismin13.Gigamap
+Terminal=false
+Categories=System;Filesystem;GTK;
+Keywords=disk;storage;space;usage;btrfs;flatpak;ostree;cleanup;snapshots;
+StartupNotify=true

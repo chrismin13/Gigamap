@@ -46,12 +46,15 @@ jobs:
           artifact-name: gigamap-flatpak
           repository-url: https://dl.flathub.org/repo/flathub.flatpakrepo
           cache-key: flatpak-builder-${{ hashFiles('Cargo.lock') }}
-      - name: Lint the GTK app (clippy, warnings are errors)
+      - name: Lint the GTK app and desktop metadata
         run: |
           cargo_home=$PWD/target/sdk-cargo
           mkdir -p "$cargo_home"
           flatpak run --no-documents-portal --share=network --filesystem="$PWD" \
             --env=CARGO_HOME="$cargo_home" --env=CARGO_TARGET_DIR="$PWD/target/sdk" \
             --env=PATH=/usr/lib/sdk/rust-stable/bin:/usr/bin --cwd="$PWD" \
-            --command=cargo org.gnome.Sdk//50 \
-            clippy -q --locked --no-deps -p gigamap-gtk --all-targets -- -D warnings
+            --command=sh org.gnome.Sdk//50 -ec '
+              cargo clippy -q --locked --no-deps -p gigamap-gtk --all-targets -- -D warnings
+              desktop-file-validate data/com.chrismin13.Gigamap.desktop
+              appstreamcli validate --no-net data/com.chrismin13.Gigamap.metainfo.xml
+            '

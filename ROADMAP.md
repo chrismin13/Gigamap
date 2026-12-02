@@ -91,7 +91,7 @@ Alerts
 - [ ] Settings page: on/off per alert, thresholds. ✔ Simulated with a nearly full fixture image.
 
 ## M4 Release
-- [ ] App icon, desktop file, AppStream metainfo with screenshots.
+- [x] App icon, desktop file, AppStream metainfo with screenshots. (`data/icons/`, `data/com.chrismin13.Gigamap.desktop`, `data/com.chrismin13.Gigamap.metainfo.xml`, `data/screenshots/overview{,-dark}.png`; validated with `desktop-file-validate` and `appstreamcli validate --no-net` and installed in the Flatpak.)
 - [ ] Privacy statement in README and metainfo: no telemetry, nothing leaves the machine.
 - [ ] Self-hosted Flatpak repo (`.flatpakref`) on GitHub Pages, updated by the release workflow.
 - [ ] COPR RPM with a polkit policy (clear prompt text instead of the generic one).

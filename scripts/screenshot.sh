@@ -7,7 +7,8 @@
 #
 # Pages: scanning, overview, unlock (tries to unlock exact sizes and shows
 # the result). Default output: target/screenshots/<page>.png; default width
-# 960. Long pages are captured whole: the window grows instead of scrolling.
+# 960. Long pages are captured whole: the window grows instead of scrolling
+# (set GIGAMAP_SCREENSHOT_FULL=0 to keep the requested window height).
 # The desktop's style is ignored so screenshots look the same everywhere; set
 # ADW_DEBUG_COLOR_SCHEME=prefer-dark to see dark mode.
 set -eu
@@ -22,7 +23,12 @@ trap 'rm -f "$tmp"' EXIT
 
 (cd "$root" && cargo build -q -p gigamap-cli)
 "$root/scripts/gtk.sh" cargo build -q -p gigamap-gtk
-ADW_DISABLE_PORTAL=1 GDK_DEBUG=no-portals GIGAMAP_SCREENSHOT_FULL=1 \
+if [ "${GIGAMAP_SCREENSHOT_FULL:-1}" != 0 ]; then
+    export GIGAMAP_SCREENSHOT_FULL=1
+else
+    unset GIGAMAP_SCREENSHOT_FULL
+fi
+ADW_DISABLE_PORTAL=1 GDK_DEBUG=no-portals \
     "$root/scripts/gtk.sh" offline sh -c '
     # broadwayd serves the app over HTTP on every network interface (port
     # 8080 + display): "offline" keeps that private to this run. Its socket

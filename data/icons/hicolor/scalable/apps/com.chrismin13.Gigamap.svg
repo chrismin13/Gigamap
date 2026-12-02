@@ -1,0 +1,83 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <!-- Drive body 3D side/base -->
+    <linearGradient id="body-side" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#3d3846"/>
+      <stop offset="8%" stop-color="#5e5c64"/>
+      <stop offset="92%" stop-color="#5e5c64"/>
+      <stop offset="100%" stop-color="#3d3846"/>
+    </linearGradient>
+    <!-- Drive top bezel -->
+    <linearGradient id="body-top" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f6f5f4"/>
+      <stop offset="100%" stop-color="#deddda"/>
+    </linearGradient>
+    <!-- Recessed treemap well -->
+    <linearGradient id="well-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#241f31"/>
+      <stop offset="100%" stop-color="#3d3846"/>
+    </linearGradient>
+    <!-- Category tile gradients (GNOME HIG palette) -->
+    <linearGradient id="tile-blue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#62a0ea"/>
+      <stop offset="100%" stop-color="#3584e4"/>
+    </linearGradient>
+    <linearGradient id="tile-teal" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#57e389"/>
+      <stop offset="100%" stop-color="#2ec27e"/>
+    </linearGradient>
+    <linearGradient id="tile-purple" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#c061cb"/>
+      <stop offset="100%" stop-color="#9141ac"/>
+    </linearGradient>
+    <linearGradient id="tile-orange" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffa348"/>
+      <stop offset="100%" stop-color="#e66100"/>
+    </linearGradient>
+    <linearGradient id="tile-yellow" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f9f06b"/>
+      <stop offset="100%" stop-color="#f5c211"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Subtle bottom shadow -->
+  <rect x="14" y="24" width="100" height="94" rx="14" fill="#000000" fill-opacity="0.18"/>
+
+  <!-- Drive base (3D thickness at bottom) -->
+  <rect x="14" y="20" width="100" height="94" rx="14" fill="url(#body-side)"/>
+
+  <!-- Front drive lip detail (activity LED + slot) -->
+  <rect x="26" y="103" width="26" height="4" rx="2" fill="#241f31"/>
+  <circle cx="96" cy="105" r="2.5" fill="#57e389"/>
+  <circle cx="86" cy="105" r="2" fill="#77767b"/>
+
+  <!-- Drive top face -->
+  <rect x="14" y="12" width="100" height="86" rx="14" fill="url(#body-top)"/>
+  <rect x="14.5" y="12.5" width="99" height="85" rx="13.5" fill="none" stroke="#ffffff" stroke-opacity="0.7" stroke-width="1"/>
+
+  <!-- Recessed storage map well -->
+  <rect x="22" y="20" width="84" height="70" rx="8" fill="url(#well-bg)"/>
+
+  <!-- Treemap tiles (proportional disk categories) -->
+  <!-- Main left tile: Your files (blue) -->
+  <rect x="26" y="24" width="42" height="62" rx="4" fill="url(#tile-blue)"/>
+  <rect x="26" y="24" width="42" height="6" rx="3" fill="#ffffff" fill-opacity="0.18"/>
+  <!-- Subtle bar lines inside main tile suggesting files -->
+  <rect x="31" y="68" width="24" height="3" rx="1.5" fill="#ffffff" fill-opacity="0.55"/>
+  <rect x="31" y="75" width="15" height="3" rx="1.5" fill="#ffffff" fill-opacity="0.35"/>
+
+  <!-- Top-right tile: Apps (teal/green) -->
+  <rect x="72" y="24" width="30" height="30" rx="4" fill="url(#tile-teal)"/>
+  <rect x="72" y="24" width="30" height="5" rx="2.5" fill="#ffffff" fill-opacity="0.2"/>
+
+  <!-- Bottom-right left tile: Operating system (purple) -->
+  <rect x="72" y="58" width="16" height="28" rx="4" fill="url(#tile-purple)"/>
+  <rect x="72" y="58" width="16" height="4" rx="2" fill="#ffffff" fill-opacity="0.18"/>
+
+  <!-- Bottom-right top-right tile: Containers (orange) -->
+  <rect x="92" y="58" width="10" height="15" rx="3" fill="url(#tile-orange)"/>
+
+  <!-- Bottom-right bottom-right tile: Caches (yellow) -->
+  <rect x="92" y="77" width="10" height="9" rx="2.5" fill="url(#tile-yellow)"/>
+</svg>
