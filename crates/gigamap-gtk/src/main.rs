@@ -6,6 +6,7 @@
 
 mod alerts;
 mod category;
+mod cleanup;
 mod explorer;
 mod help;
 mod jobs;
@@ -43,6 +44,8 @@ const PAGES: &[&str] = &[
     "unlock",
     "glossary",
     "explorer",
+    "cleanup",
+    "cleanup-preview",
     "category-flatpak",
     "category-containers",
     "category-os",
@@ -266,7 +269,7 @@ fn register_actions(gtk_app: &adw::Application, app: &Rc<App>) {
     );
 
     let a = app.clone();
-    add("cleanup", Box::new(move || open_cleanup_placeholder(&a)));
+    add("cleanup", Box::new(move || open_cleanup(&a)));
 
     let a = app.clone();
     add("glossary", Box::new(move || help::show_glossary(&a.window)));
@@ -475,6 +478,13 @@ fn finish_screenshot_after_report(app: &Rc<App>, elevated: bool) {
             let a = app.clone();
             open_folder(app, target, Some(Box::new(move || capture_later(&a))));
         }
+        Some("cleanup") => {
+            open_cleanup(app);
+            capture_later(app);
+        }
+        Some("cleanup-preview") => {
+            open_cleanup_preview_shot(app);
+        }
         Some(p) if p.starts_with("category-") => {
             let id = &p["category-".len()..];
             open_category(app, id);
@@ -496,7 +506,7 @@ fn apply_report(app: &Rc<App>, report: Report) {
     let cb = overview::Callbacks {
         open_category: Rc::new(move |id| open_category(&a1, &id)),
         open_folder: Rc::new(move |path| open_folder(&a2, path, None)),
-        open_cleanup: Rc::new(move || open_cleanup_placeholder(&a3)),
+        open_cleanup: Rc::new(move || open_cleanup(&a3)),
         unlock: Rc::new(move || scan(&a4, Who::Root)),
     };
     overview::populate(&app.overview, &report, &cb);
@@ -514,7 +524,7 @@ fn open_category(app: &Rc<App>, id: &str) {
         window: app.window.clone(),
         toasts: app.toasts.clone(),
         open_folder: Rc::new(move |path| open_folder(&a1, path, None)),
-        open_cleanup: Rc::new(move || open_cleanup_placeholder(&a2)),
+        open_cleanup: Rc::new(move || open_cleanup(&a2)),
         unlock: Rc::new(move || scan(&a3, Who::Root)),
     };
     let page = category::build_page(&report, id, &ctx);
@@ -532,10 +542,55 @@ fn open_folder(app: &Rc<App>, path: PathBuf, on_ready: Option<Box<dyn FnOnce()>>
     app.nav.push(&page);
 }
 
-fn open_cleanup_placeholder(app: &Rc<App>) {
-    let t = adw::Toast::new("Cleanup page coming next");
-    t.set_timeout(2);
-    app.toasts.add_toast(t);
+fn cleanup_context(app: &Rc<App>) -> cleanup::Context {
+    let a = app.clone();
+    cleanup::Context {
+        window: app.window.clone(),
+        nav: app.nav.clone(),
+        root: app.root.clone(),
+        elevated: app.elevated.get(),
+        on_finished: Rc::new(move || {
+            let who = if a.elevated.get() {
+                Who::Root
+            } else {
+                Who::User
+            };
+            scan(&a, who);
+        }),
+    }
+}
+
+fn open_cleanup(app: &Rc<App>) {
+    let Some(report) = app.report.borrow().clone() else {
+        return;
+    };
+    let page = cleanup::build_page(&report, cleanup_context(app));
+    app.nav.push(&page);
+}
+
+fn open_cleanup_preview_shot(app: &Rc<App>) {
+    let Some(report) = app.report.borrow().clone() else {
+        return;
+    };
+    // Dry-run preview of up to 3 safe suggestions (read-only; never applies).
+    let picked: Vec<_> = report
+        .suggestions
+        .iter()
+        .filter(|s| s.risk == gigamap_core::suggest::Risk::Safe)
+        .take(3)
+        .cloned()
+        .collect();
+    if picked.is_empty() {
+        open_cleanup(app);
+        capture_later(app);
+        return;
+    }
+    let a = app.clone();
+    cleanup::push_preview(
+        picked,
+        cleanup_context(app),
+        Some(Box::new(move || capture_later(&a))),
+    );
 }
 
 fn show_shortcuts(parent: &adw::ApplicationWindow) {

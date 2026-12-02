@@ -79,7 +79,7 @@ Pages
 - [ ] "Unlock exact sizes" button: starts the worker (pkexec), shows progress, upgrades numbers in place. (Built: shared root worker, in-place progress bar, cancel, refusal dialog.) 👤 Check the prompt.
 - [x] Category pages with drill-down: folder tree, Flatpak runtimes (which apps share them), containers, system versions, snapshots.
 - [x] Folder explorer: treemap or sunburst plus sortable list; open in Files; copy path.
-- [ ] Cleanup page: checkable suggestions, preview of exactly what goes, apply, results with space actually freed.
+- [ ] Cleanup page: checkable suggestions, preview of exactly what goes, apply, results with space actually freed. (Built and tested against a fake home; dry-run previews checked.) 👤 First real apply from the GUI.
 - [ ] "What's this?" help on every advanced term; details panes with exact numbers for power users.
 - [ ] Adaptive layout (narrow windows, 1280×800), dark mode, keyboard navigation.
 - [ ] 👤 Visual review against GNOME HIG, then fixes.
