@@ -1,8 +1,11 @@
 //! Shared widgets, formatting helpers, category palette and desktop actions.
 
+use std::path::Path;
+
 use adw::prelude::*;
 use gigamap_core::report::{FsReport, human};
-use gtk::gdk;
+use gigamap_core::snapshots::format_time;
+use gtk::{gdk, gio};
 
 use crate::help::{self, Term};
 
@@ -336,4 +339,110 @@ pub fn fmt_count(n: u64) -> String {
         out.push(ch);
     }
     out
+}
+
+/// Copy `text` to the clipboard and show a short toast.
+pub fn copy_text(
+    widget: &impl IsA<gtk::Widget>,
+    toasts: &adw::ToastOverlay,
+    text: &str,
+    msg: &str,
+) {
+    widget.clipboard().set_text(text);
+    let t = adw::Toast::new(msg);
+    t.set_timeout(2);
+    toasts.add_toast(t);
+}
+
+/// Open a folder or file in the user's file manager (works inside Flatpak via portal).
+pub fn open_in_files(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay, path: &Path) {
+    let file = gio::File::for_path(path);
+    let launcher = gtk::FileLauncher::new(Some(&file));
+    let toasts = toasts.clone();
+    let display = path.display().to_string();
+    let w = window.clone();
+    launcher.launch(Some(&w), gio::Cancellable::NONE, move |res| {
+        if let Err(e) = res {
+            let t = adw::Toast::new(&format!("Couldn't open {display}: {e}"));
+            t.set_timeout(4);
+            toasts.add_toast(t);
+        }
+    });
+}
+
+/// Format a Unix timestamp cleanly, or return `None` for invalid/zero dates.
+pub fn format_date(secs: i64) -> Option<String> {
+    if secs <= 0 {
+        None
+    } else {
+        Some(format_time(secs))
+    }
+}
+
+/// Compact button to copy a path to clipboard.
+pub fn copy_path_button(toasts: &adw::ToastOverlay, path: &Path) -> gtk::Button {
+    let btn = gtk::Button::builder()
+        .icon_name("edit-copy-symbolic")
+        .tooltip_text(format!("Copy path: {}", path.display()))
+        .valign(gtk::Align::Center)
+        .build();
+    btn.add_css_class("flat");
+    let toasts = toasts.clone();
+    let p = path.display().to_string();
+    btn.connect_clicked(move |b| {
+        copy_text(b, &toasts, &p, "Path copied");
+    });
+    btn
+}
+
+/// Compact button to open a path in Files.
+pub fn open_files_button(
+    window: &adw::ApplicationWindow,
+    toasts: &adw::ToastOverlay,
+    path: &Path,
+) -> gtk::Button {
+    let btn = gtk::Button::builder()
+        .icon_name("folder-open-symbolic")
+        .tooltip_text(format!("Open in Files: {}", path.display()))
+        .valign(gtk::Align::Center)
+        .build();
+    btn.add_css_class("flat");
+    let w = window.clone();
+    let toasts = toasts.clone();
+    let p = path.to_path_buf();
+    btn.connect_clicked(move |_| {
+        open_in_files(&w, &toasts, &p);
+    });
+    btn
+}
+
+/// Standard pushed `AdwNavigationPage` with a header bar and clamped scrolling body.
+pub fn nav_page(title: &str, tag: &str) -> (adw::NavigationPage, adw::HeaderBar, gtk::Box) {
+    let header = adw::HeaderBar::new();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    content.set_margin_top(24);
+    content.set_margin_bottom(32);
+    content.set_margin_start(12);
+    content.set_margin_end(12);
+
+    let clamp = adw::Clamp::builder()
+        .maximum_size(860)
+        .child(&content)
+        .build();
+    let scroller = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .child(&clamp)
+        .build();
+
+    let tv = adw::ToolbarView::new();
+    tv.add_top_bar(&header);
+    tv.set_content(Some(&scroller));
+
+    let page = adw::NavigationPage::builder()
+        .title(title)
+        .tag(tag)
+        .child(&tv)
+        .build();
+
+    (page, header, content)
 }

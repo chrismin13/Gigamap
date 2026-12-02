@@ -5,6 +5,7 @@
 //! through pkexec for exact sizes.
 
 mod alerts;
+mod category;
 mod help;
 mod jobs;
 mod overview;
@@ -34,7 +35,20 @@ const SAMPLE_SECS: f64 = 5.0;
 const AUTO_REFRESH_AGE: Duration = Duration::from_secs(10);
 
 /// Pages `--screenshot` can capture.
-const PAGES: &[&str] = &["scanning", "overview", "unlock", "glossary"];
+const PAGES: &[&str] = &[
+    "scanning",
+    "overview",
+    "unlock",
+    "glossary",
+    "category-flatpak",
+    "category-containers",
+    "category-os",
+    "category-snapshots",
+    "category-games",
+    "category-caches",
+    "category-vms",
+    "category-home",
+];
 
 pub struct App {
     pub window: adw::ApplicationWindow,
@@ -450,6 +464,11 @@ fn finish_screenshot_after_report(app: &Rc<App>, elevated: bool) {
             help::show_glossary(&app.window);
             capture_later(app);
         }
+        Some(p) if p.starts_with("category-") => {
+            let id = &p["category-".len()..];
+            open_category(app, id);
+            capture_later(app);
+        }
         _ => {}
     }
 }
@@ -464,7 +483,7 @@ fn apply_report(app: &Rc<App>, report: Report) {
     let a3 = app.clone();
     let a4 = app.clone();
     let cb = overview::Callbacks {
-        open_category: Rc::new(move |id| open_category_placeholder(&a1, &id)),
+        open_category: Rc::new(move |id| open_category(&a1, &id)),
         open_folder: Rc::new(move |path| open_folder_placeholder(&a2, path)),
         open_cleanup: Rc::new(move || open_cleanup_placeholder(&a3)),
         unlock: Rc::new(move || scan(&a4, Who::Root)),
@@ -473,10 +492,22 @@ fn apply_report(app: &Rc<App>, report: Report) {
     app.stack.set_visible_child_name("overview");
 }
 
-fn open_category_placeholder(app: &Rc<App>, id: &str) {
-    let t = adw::Toast::new(&format!("Category “{id}” drill-down coming next"));
-    t.set_timeout(2);
-    app.toasts.add_toast(t);
+fn open_category(app: &Rc<App>, id: &str) {
+    let Some(report) = app.report.borrow().clone() else {
+        return;
+    };
+    let a1 = app.clone();
+    let a2 = app.clone();
+    let a3 = app.clone();
+    let ctx = category::Context {
+        window: app.window.clone(),
+        toasts: app.toasts.clone(),
+        open_folder: Rc::new(move |path| open_folder_placeholder(&a1, path)),
+        open_cleanup: Rc::new(move || open_cleanup_placeholder(&a2)),
+        unlock: Rc::new(move || scan(&a3, Who::Root)),
+    };
+    let page = category::build_page(&report, id, &ctx);
+    app.nav.push(&page);
 }
 
 fn open_folder_placeholder(app: &Rc<App>, path: PathBuf) {
