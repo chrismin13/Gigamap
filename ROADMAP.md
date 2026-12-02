@@ -74,9 +74,9 @@ Build and ship pipeline first
 - [x] Screenshot harness so agents can see the UI: app in a headless compositor (e.g. weston in the toolbox), each page captured to PNG. ✔ `scripts/screenshot.sh <page>` produces an image. (GTK's Broadway backend in the GNOME SDK, offline; pages: scanning, overview, unlock.)
 
 Pages
-- [ ] Scanning runs in the background with live progress and can be cancelled; the window never freezes. Results stay while the app is open and refresh when you return to it; every new launch rescans.
-- [ ] Overview: disk bar, categories with short explanations, "worth knowing" cards, "could be freed" summary.
-- [ ] "Unlock exact sizes" button: starts the worker (pkexec), shows progress, upgrades numbers in place. 👤 Check the prompt.
+- [x] Scanning runs in the background with live progress and can be cancelled; the window never freezes. Results stay while the app is open and refresh when you return to it; every new launch rescans.
+- [x] Overview: disk bar, categories with short explanations, "worth knowing" cards, "could be freed" summary.
+- [ ] "Unlock exact sizes" button: starts the worker (pkexec), shows progress, upgrades numbers in place. (Built: shared root worker, in-place progress bar, cancel, refusal dialog.) 👤 Check the prompt.
 - [ ] Category pages with drill-down: folder tree, Flatpak runtimes (which apps share them), containers, system versions, snapshots.
 - [ ] Folder explorer: treemap or sunburst plus sortable list; open in Files; copy path.
 - [ ] Cleanup page: checkable suggestions, preview of exactly what goes, apply, results with space actually freed.

@@ -116,7 +116,7 @@ fn main() -> Result<()> {
         Command::Check(args) => alerts::run_check(args)?,
         Command::Alerts(args) => alerts::run_alerts(args)?,
         Command::Worker => {
-            worker::serve(std::io::stdin().lock(), std::io::stdout())?;
+            worker::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout())?;
         }
         Command::Report { json, no_scan } => {
             let report = build_report(!no_scan, how)?;

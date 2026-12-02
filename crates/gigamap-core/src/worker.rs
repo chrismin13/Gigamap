@@ -9,18 +9,23 @@
 //! Security: requests are a closed set of typed operations. The worker never
 //! runs commands or touches paths chosen by the client; anything that changes
 //! the system will be added here as its own request with its own checks.
+//!
+//! The app also runs an unprivileged worker (as the user, on the host, also
+//! from inside a Flatpak) for everything that doesn't need root: the same
+//! requests, and cleanups of the user's own files.
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::cleanup::{self, Action, Outcome, Plan, Runner};
+use crate::du::{self, Listing};
 use crate::files::{self, FilesOptions, FilesResult};
 use crate::host::Host;
 use crate::report::{self, Report, ReportOptions};
@@ -28,7 +33,7 @@ use crate::sample::SampleOptions;
 use crate::sandbox;
 
 /// Bump when requests or responses change incompatibly.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -46,6 +51,12 @@ pub enum Request {
     /// Biggest and oldest files. Read-only: only names, sizes and dates
     /// come back.
     Files { options: FilesOptions },
+    /// One folder's contents with sizes (host path). Read-only: only
+    /// names, sizes and dates come back.
+    ListFolder { path: PathBuf },
+    /// Stop the report, file search or folder listing that's running: the
+    /// worker exits at once. Ignored while idle or changing things.
+    Cancel,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -73,13 +84,29 @@ pub enum Response {
     Files {
         result: Box<FilesResult>,
     },
+    Folder {
+        listing: Box<Listing>,
+    },
     Error {
         message: String,
     },
 }
 
+/// What the worker is doing, for deciding whether a cancel applies.
+const IDLE: u8 = 0;
+const CANCELLABLE: u8 = 1;
+const CHANGING: u8 = 2;
+
+/// Whether this worker may apply `action`. A root worker only applies
+/// system-wide actions: users' files are changed as that user, never as
+/// root. An unprivileged one may try anything; [`cleanup::apply`] then
+/// checks it runs as the user who owns the files.
+fn may_apply(action: &Action, as_root: bool) -> bool {
+    !as_root || action.runner() == Runner::Root
+}
+
 /// Run the worker loop until `input` reaches end of file.
-pub fn serve(input: impl BufRead, output: impl Write + Send) -> Result<()> {
+pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> Result<()> {
     let out = Mutex::new(output);
     let send = |r: &Response| -> io::Result<()> {
         let mut o = out.lock().unwrap_or_else(|e| e.into_inner());
@@ -87,101 +114,130 @@ pub fn serve(input: impl BufRead, output: impl Write + Send) -> Result<()> {
         o.write_all(b"\n")?;
         o.flush()
     };
+    let as_root = report::running_as_root();
     send(&Response::Ready {
         protocol: PROTOCOL,
         version: env!("CARGO_PKG_VERSION").into(),
-        root: report::running_as_root(),
+        root: as_root,
     })?;
 
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    // Requests are read on their own thread so a cancel can arrive while
+    // one runs.
+    let state = AtomicU8::new(IDLE);
+    let (tx, rx) = mpsc::channel::<Result<Request, String>>();
+    std::thread::scope(|s| -> Result<()> {
+        let state = &state;
+        s.spawn(move || {
+            for line in input.lines() {
+                let Ok(line) = line else { break };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let req = serde_json::from_str::<Request>(&line).map_err(|e| e.to_string());
+                if let Ok(Request::Cancel) = req {
+                    if state.load(Relaxed) == CANCELLABLE {
+                        // Nothing is changed by these requests, so stopping
+                        // mid-way is safe; the client sees the worker exit.
+                        std::process::exit(0);
+                    }
+                    continue;
+                }
+                if tx.send(req).is_err() {
+                    break;
+                }
+            }
+        });
+        for req in rx {
+            let req = match req {
+                Ok(r) => r,
+                Err(e) => {
+                    send(&Response::Error {
+                        message: format!("bad request: {e}"),
+                    })?;
+                    continue;
+                }
+            };
+            let changing = matches!(req, Request::Apply { .. });
+            state.store(if changing { CHANGING } else { CANCELLABLE }, Relaxed);
+            let r = handle(req, as_root, &send);
+            state.store(IDLE, Relaxed);
+            r?;
         }
-        let req: Request = match serde_json::from_str(&line) {
-            Ok(r) => r,
-            Err(e) => {
-                send(&Response::Error {
-                    message: format!("bad request: {e}"),
-                })?;
-                continue;
-            }
-        };
-        match req {
-            Request::Plan { action } => match cleanup::plan(&Host::default(), &action) {
-                Ok(plan) => send(&Response::Plan { plan })?,
-                Err(e) => send(&Response::Error {
-                    message: format!("{e:#}"),
-                })?,
-            },
-            Request::Apply { action } => {
-                let result = if action.runner() == Runner::Root {
-                    cleanup::apply(&Host::default(), &action)
-                } else {
-                    Err(anyhow::anyhow!(
-                        "the worker only applies system-wide actions; run this one as the user"
-                    ))
-                };
-                match result {
-                    Ok(outcome) => send(&Response::Applied { outcome })?,
-                    Err(e) => send(&Response::Error {
-                        message: format!("{e:#}"),
-                    })?,
-                }
-            }
-            Request::Files { options } => {
-                let result = with_progress(&send, |progress| {
-                    files::find(
-                        &Host::default(),
-                        &options,
-                        &crate::mounts::read_mounts()?,
-                        progress,
-                    )
-                });
-                match result {
-                    Ok(result) => send(&Response::Files {
-                        result: Box::new(result),
-                    })?,
-                    Err(e) => send(&Response::Error {
-                        message: format!("{e:#}"),
-                    })?,
-                }
-            }
-            Request::Report { scan, sample_secs } => {
-                let opts = ReportOptions {
-                    scan,
-                    sample: sample_secs.filter(|s| *s > 0.0).map(|s| SampleOptions {
-                        duration: Duration::from_secs_f64(s.min(600.0)),
-                        ..Default::default()
-                    }),
-                };
-                let progress = AtomicU64::new(0);
-                let done = AtomicBool::new(false);
-                let result = std::thread::scope(|s| {
-                    s.spawn(|| {
-                        while !done.load(Relaxed) {
-                            std::thread::sleep(Duration::from_millis(200));
-                            let _ = send(&Response::Progress {
-                                files: progress.load(Relaxed),
-                            });
-                        }
-                    });
-                    let r = report::build(&Host::default(), opts, &progress);
-                    done.store(true, Relaxed);
-                    r
-                });
-                match result {
-                    Ok(report) => send(&Response::Report {
-                        report: Box::new(report),
-                    })?,
-                    Err(e) => send(&Response::Error {
-                        message: format!("{e:#}"),
-                    })?,
-                }
+        Ok(())
+    })
+}
+
+fn handle(
+    req: Request,
+    as_root: bool,
+    send: &(impl Fn(&Response) -> io::Result<()> + Sync),
+) -> io::Result<()> {
+    let error = |e: anyhow::Error| Response::Error {
+        message: format!("{e:#}"),
+    };
+    let response = match req {
+        Request::Cancel => return Ok(()),
+        Request::Plan { action } => match cleanup::plan(&Host::default(), &action) {
+            Ok(plan) => Response::Plan { plan },
+            Err(e) => error(e),
+        },
+        Request::Apply { action } => {
+            let result = if may_apply(&action, as_root) {
+                cleanup::apply(&Host::default(), &action)
+            } else {
+                Err(anyhow::anyhow!(
+                    "the worker only applies system-wide actions; run this one as the user"
+                ))
+            };
+            match result {
+                Ok(outcome) => Response::Applied { outcome },
+                Err(e) => error(e),
             }
         }
-    }
-    Ok(())
+        Request::Files { options } => {
+            let result = with_progress(send, |progress| {
+                files::find(
+                    &Host::default(),
+                    &options,
+                    &crate::mounts::read_mounts()?,
+                    progress,
+                )
+            });
+            match result {
+                Ok(result) => Response::Files {
+                    result: Box::new(result),
+                },
+                Err(e) => error(e),
+            }
+        }
+        Request::ListFolder { path } => {
+            if !path.is_absolute() {
+                error(anyhow::anyhow!("not an absolute path: {}", path.display()))
+            } else {
+                let listing =
+                    with_progress(send, |progress| du::list(&Host::default(), &path, progress));
+                Response::Folder {
+                    listing: Box::new(listing),
+                }
+            }
+        }
+        Request::Report { scan, sample_secs } => {
+            let opts = ReportOptions {
+                scan,
+                sample: sample_secs.filter(|s| *s > 0.0).map(|s| SampleOptions {
+                    duration: Duration::from_secs_f64(s.min(600.0)),
+                    ..Default::default()
+                }),
+            };
+            match with_progress(send, |p| report::build(&Host::default(), opts, p)) {
+                Ok(report) => Response::Report {
+                    report: Box::new(report),
+                },
+                Err(e) => error(e),
+            }
+        }
+    };
+    send(&response)
 }
 
 /// Run `work`, sending its progress every 200 ms meanwhile.
@@ -219,7 +275,7 @@ pub enum Launcher {
 /// A running worker.
 pub struct Worker {
     child: Child,
-    stdin: Option<ChildStdin>,
+    stdin: Arc<Mutex<Option<ChildStdin>>>,
     stdout: BufReader<ChildStdout>,
     pub root: bool,
 }
@@ -249,7 +305,7 @@ impl Worker {
             .stderr(Stdio::inherit())
             .spawn()
             .with_context(|| format!("starting {}", program.display()))?;
-        let stdin = child.stdin.take();
+        let stdin = Arc::new(Mutex::new(child.stdin.take()));
         let stdout = BufReader::new(child.stdout.take().context("no worker stdout")?);
         let mut w = Self {
             child,
@@ -274,11 +330,20 @@ impl Worker {
     }
 
     fn send(&mut self, req: &Request) -> Result<()> {
-        let stdin = self.stdin.as_mut().context("worker closed")?;
-        serde_json::to_writer(&mut *stdin, req)?;
-        stdin.write_all(b"\n")?;
-        stdin.flush()?;
-        Ok(())
+        send_to(&self.stdin, req)
+    }
+
+    /// Whether the worker process is still running (it exits when
+    /// cancelled, or if it crashed).
+    pub fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// A handle that stops this worker's current report, file search or
+    /// folder listing from another thread. The worker then exits, and the
+    /// call waiting for the answer fails.
+    pub fn canceller(&self) -> Canceller {
+        Canceller(self.stdin.clone())
     }
 
     fn recv(&mut self) -> Result<Response> {
@@ -327,6 +392,25 @@ impl Worker {
         }
     }
 
+    /// List one folder with sizes (see [`du::list`]).
+    pub fn list_folder(
+        &mut self,
+        path: &Path,
+        mut on_progress: impl FnMut(u64),
+    ) -> Result<Listing> {
+        self.send(&Request::ListFolder {
+            path: path.to_path_buf(),
+        })?;
+        loop {
+            match self.recv()? {
+                Response::Progress { files } => on_progress(files),
+                Response::Folder { listing } => return Ok(*listing),
+                Response::Error { message } => bail!("worker: {message}"),
+                other => bail!("unexpected reply from worker: {other:?}"),
+            }
+        }
+    }
+
     pub fn plan(&mut self, action: &Action) -> Result<Plan> {
         self.send(&Request::Plan {
             action: action.clone(),
@@ -350,10 +434,32 @@ impl Worker {
     }
 }
 
+fn send_to(stdin: &Mutex<Option<ChildStdin>>, req: &Request) -> Result<()> {
+    let mut guard = stdin.lock().unwrap_or_else(|e| e.into_inner());
+    let stdin = guard.as_mut().context("worker closed")?;
+    let mut line = serde_json::to_vec(req)?;
+    line.push(b'\n');
+    stdin.write_all(&line)?;
+    stdin.flush()?;
+    Ok(())
+}
+
+/// Stops a worker's current read-only request (see [`Worker::canceller`]).
+#[derive(Clone)]
+pub struct Canceller(Arc<Mutex<Option<ChildStdin>>>);
+
+impl Canceller {
+    pub fn cancel(&self) {
+        let _ = send_to(&self.0, &Request::Cancel);
+    }
+}
+
 impl Drop for Worker {
     fn drop(&mut self) {
-        // Closing stdin makes the worker exit.
-        drop(self.stdin.take());
+        // Stop whatever is still running, then close stdin, which makes the
+        // worker exit.
+        let _ = send_to(&self.stdin, &Request::Cancel);
+        drop(self.stdin.lock().unwrap_or_else(|e| e.into_inner()).take());
         let _ = self.child.wait();
     }
 }
@@ -363,7 +469,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn worker_refuses_to_apply_user_actions() {
+    fn only_an_unprivileged_worker_changes_users_files() {
+        let user = Action::EmptyTrash {
+            user: "someone".into(),
+        };
+        assert!(!may_apply(&user, true));
+        assert!(may_apply(&user, false));
+        assert!(may_apply(&Action::ClearUpdateCache, true));
+    }
+
+    #[test]
+    fn worker_refuses_to_apply_other_users_actions() {
         let req = serde_json::to_string(&Request::Apply {
             action: Action::EmptyTrash {
                 user: "someone".into(),
@@ -375,7 +491,11 @@ mod tests {
         let last: Response =
             serde_json::from_str(String::from_utf8(out).unwrap().lines().last().unwrap()).unwrap();
         match last {
-            Response::Error { message } => assert!(message.contains("run this one as the user")),
+            // As root: never a user's files. As a user: not someone else's.
+            Response::Error { message } => assert!(
+                !report::running_as_root() || message.contains("run this one as the user"),
+                "{message}"
+            ),
             other => panic!("expected refusal, got {other:?}"),
         }
     }

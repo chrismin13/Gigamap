@@ -1,83 +1,208 @@
 using Gtk 4.0;
 using Adw 1;
 
+menu primary_menu {
+  section {
+    item (_("Explore Folders…"), "win.explore")
+    item (_("Clean Up…"), "win.cleanup")
+    item (_("Unlock Exact Sizes"), "win.unlock")
+  }
+
+  section {
+    item (_("What Do These Terms Mean?"), "win.glossary")
+    item (_("Keyboard Shortcuts"), "win.shortcuts")
+    item (_("About Gigamap"), "win.about")
+  }
+}
+
 Adw.ApplicationWindow window {
   title: _("Gigamap");
   default-width: 960;
   default-height: 760;
+  width-request: 360;
+  height-request: 480;
+
+  Adw.Breakpoint {
+    condition ("max-width: 520sp")
+
+    setters {
+      unlock.label: "";
+      unlock.icon-name: "system-lock-screen-symbolic";
+    }
+  }
 
   content: Adw.ToastOverlay toasts {
-    child: Adw.ToolbarView {
-      [top]
-      Adw.HeaderBar {
-        [end]
-        Button unlock {
-          label: _("Unlock Exact Sizes");
-          tooltip-text: _("Asks for your password, then shows everything with exact sizes");
-          action-name: "win.unlock";
+    child: Adw.NavigationView nav {
+      Adw.NavigationPage overview_page {
+        tag: "overview";
+        title: _("Gigamap");
 
-          styles [
-            "suggested-action",
-          ]
-        }
-      }
-
-      content: Stack stack {
-        transition-type: crossfade;
-
-        StackPage {
-          name: "scanning";
-
-          child: Adw.StatusPage scanning {
-            title: _("Looking at Your Disk…");
-
-            child: Adw.Spinner {
-              width-request: 48;
-              height-request: 48;
-            };
-          };
-        }
-
-        StackPage {
-          name: "error";
-
-          child: Adw.StatusPage error {
-            icon-name: "dialog-error-symbolic";
-            title: _("Couldn't Look at Your Disk");
-
-            child: Button {
-              label: _("Try Again");
+        child: Adw.ToolbarView {
+          [top]
+          Adw.HeaderBar {
+            [start]
+            Button refresh_btn {
+              icon-name: "view-refresh-symbolic";
+              tooltip-text: _("Scan Again (Ctrl+R)");
               action-name: "win.refresh";
-              halign: center;
+            }
+
+            [end]
+            MenuButton menu_btn {
+              icon-name: "open-menu-symbolic";
+              tooltip-text: _("Main Menu");
+              menu-model: primary_menu;
+              primary: true;
+            }
+
+            [end]
+            Button unlock {
+              label: _("Unlock Exact Sizes");
+              tooltip-text: _("Asks for your password, then shows everything with exact sizes (Ctrl+U)");
+              action-name: "win.unlock";
 
               styles [
-                "pill",
+                "suggested-action",
               ]
+            }
+          }
+
+          [top]
+          Revealer live_bar {
+            reveal-child: false;
+            transition-type: slide_down;
+
+            child: Box {
+              orientation: horizontal;
+              spacing: 12;
+
+              styles [
+                "live-progress-bar",
+              ]
+
+              Adw.Spinner {
+                width-request: 18;
+                height-request: 18;
+              }
+
+              Label live_label {
+                label: _("Refreshing…");
+                xalign: 0;
+                hexpand: true;
+                ellipsize: end;
+
+                styles [
+                  "numeric",
+                ]
+              }
+
+              Button {
+                label: _("Cancel");
+                action-name: "win.cancel";
+
+                styles [
+                  "flat",
+                ]
+              }
             };
-          };
-        }
+          }
 
-        StackPage {
-          name: "overview";
+          content: Stack stack {
+            transition-type: crossfade;
 
-          child: ScrolledWindow scroller {
-            hscrollbar-policy: never;
+            StackPage {
+              name: "scanning";
 
-            child: Adw.Clamp {
-              maximum-size: 860;
+              child: Adw.StatusPage scanning {
+                title: _("Looking at Your Disk…");
 
-              child: Box overview {
-                orientation: vertical;
-                spacing: 24;
-                margin-top: 24;
-                margin-bottom: 24;
-                margin-start: 12;
-                margin-end: 12;
+                child: Box {
+                  orientation: vertical;
+                  spacing: 20;
+                  halign: center;
+
+                  Adw.Spinner {
+                    width-request: 48;
+                    height-request: 48;
+                    halign: center;
+                  }
+
+                  Button {
+                    label: _("Cancel");
+                    action-name: "win.cancel";
+                    halign: center;
+
+                    styles [
+                      "pill",
+                    ]
+                  }
+                };
               };
-            };
+            }
+
+            StackPage {
+              name: "cancelled";
+
+              child: Adw.StatusPage {
+                icon-name: "view-refresh-symbolic";
+                title: _("Scan Stopped");
+                description: _("No disk results yet. Start a scan whenever you're ready.");
+
+                child: Button {
+                  label: _("Scan Disk");
+                  action-name: "win.refresh";
+                  halign: center;
+
+                  styles [
+                    "pill",
+                    "suggested-action",
+                  ]
+                };
+              };
+            }
+
+            StackPage {
+              name: "error";
+
+              child: Adw.StatusPage error {
+                icon-name: "dialog-error-symbolic";
+                title: _("Couldn't Look at Your Disk");
+
+                child: Button {
+                  label: _("Try Again");
+                  action-name: "win.refresh";
+                  halign: center;
+
+                  styles [
+                    "pill",
+                  ]
+                };
+              };
+            }
+
+            StackPage {
+              name: "overview";
+
+              child: ScrolledWindow scroller {
+                hscrollbar-policy: never;
+
+                child: Adw.Clamp {
+                  maximum-size: 860;
+
+                  child: Box overview {
+                    orientation: vertical;
+                    spacing: 24;
+                    margin-top: 24;
+                    margin-bottom: 32;
+                    margin-start: 12;
+                    margin-end: 12;
+                  };
+                };
+              };
+            }
           };
-        }
-      };
+        };
+      }
     };
   };
 }

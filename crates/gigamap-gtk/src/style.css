@@ -1,0 +1,78 @@
+/* Native libadwaita-compatible styling for Gigamap (light + dark aware). */
+
+.disk-hero {
+  padding: 18px 20px;
+}
+
+.disk-hero-narrow {
+  padding: 14px;
+}
+
+.segment-bar {
+  border-radius: 6px;
+}
+
+.legend-dot {
+  min-width: 10px;
+  min-height: 10px;
+  border-radius: 9999px;
+}
+
+.pill-badge {
+  font-size: 0.8em;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 9999px;
+}
+
+.pill-safe {
+  background-color: color-mix(in srgb, var(--success-bg-color) 18%, transparent);
+  color: var(--success-color);
+}
+
+.pill-caution {
+  background-color: color-mix(in srgb, var(--warning-bg-color) 20%, transparent);
+  color: var(--warning-color);
+}
+
+.pill-accent {
+  background-color: color-mix(in srgb, var(--accent-bg-color) 18%, transparent);
+  color: var(--accent-color);
+}
+
+.pill-muted {
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+  color: color-mix(in srgb, currentColor 75%, transparent);
+}
+
+.finding-warning-row {
+  background-color: color-mix(in srgb, var(--warning-bg-color) 10%, transparent);
+}
+
+.finding-warning-icon {
+  color: var(--warning-color);
+}
+
+.live-progress-bar {
+  padding: 8px 16px;
+  background-color: color-mix(in srgb, var(--accent-bg-color) 12%, var(--window-bg-color));
+  border-bottom: 1px solid var(--border-color);
+}
+
+.path-mono {
+  font-family: monospace;
+  font-size: 0.88em;
+}
+
+.help-popover-box {
+  padding: 6px;
+}
+
+.treemap-frame {
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+}
+
+.breadcrumb-bar {
+  padding: 4px 8px;
+}
