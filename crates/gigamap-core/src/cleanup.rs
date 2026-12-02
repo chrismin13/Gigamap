@@ -347,7 +347,7 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
                 steps.push(Step::Trash(p));
             }
             (
-                format!("Move {user}'s data from uninstalled apps to the trash"),
+                format!("Trash data of removed apps ({user})"),
                 Risk::Caution,
             )
         }
@@ -604,10 +604,7 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
         Action::TrashVmImages { user, paths } => {
             let u = find_user(host, user)?;
             vms::plan_trash(host, &u, paths, &mut items, &mut steps)?;
-            (
-                format!("Move {user}'s unused virtual machine disks to the trash"),
-                Risk::Caution,
-            )
+            (format!("Trash unused VM disks ({user})"), Risk::Caution)
         }
         Action::RemoveCrashDumps { files } => {
             coredumps::plan_remove(host, files, &mut items, &mut steps)?;

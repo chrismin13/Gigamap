@@ -375,7 +375,7 @@ pub fn plan_clear_shader_cache(
         bail!("invalid Steam app id: {bad:?}");
     }
     if steam_running(user.uid) {
-        bail!("Steam is running. Close Steam (and any game) first, then try again.");
+        bail!("Steam is running; close it (and any game) first");
     }
     let r = analyze(host, std::slice::from_ref(user));
     for i in &r.installs {

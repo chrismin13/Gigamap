@@ -391,7 +391,7 @@ pub fn plan_clear_browsers(
             bail!("unknown browser: {id:?}");
         };
         if c.running {
-            bail!("{} is open; close it first, then try again", c.name);
+            bail!("{} is open; close it first", c.name);
         }
         items.push(PlanItem {
             label: format!("{} ({})", c.name, c.path.display()),
