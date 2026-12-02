@@ -1,0 +1,45 @@
+# Flatpak build of the Gigamap app. Build it with scripts/flatpak.sh, which
+# first builds the static `gigamap` command this bundles (same as the release
+# tarball's) and then runs flatpak-builder.
+id: com.chrismin13.Gigamap
+runtime: org.gnome.Platform
+runtime-version: "50"
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: gigamap-gtk
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # The sandbox can't see the disks, so the app runs its bundled `gigamap`
+  # command on the host (`flatpak-spawn --host`), and for exact sizes as
+  # administrator through `pkexec` there. That needs this permission.
+  - --talk-name=org.freedesktop.Flatpak
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+modules:
+  - name: gigamap
+    buildsystem: simple
+    build-options:
+      # Crates are downloaded while building (this isn't built on Flathub).
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/gigamap/cargo-home
+    build-commands:
+      - cargo build --release --locked -p gigamap-gtk
+      - install -Dm755 target/release/gigamap-gtk -t /app/bin
+      # Runs on the host, outside the runtime: static, no shared libraries.
+      - file gigamap-static | grep -q static
+      - install -Dm755 gigamap-static /app/bin/gigamap
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - target
+      - type: file
+        path: ../target/x86_64-unknown-linux-musl/release/gigamap
+        dest-filename: gigamap-static

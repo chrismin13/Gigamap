@@ -170,8 +170,9 @@ fn check_chain(program: &Path, chain: &[(PathBuf, Meta)]) -> Result<()> {
         } else {
             continue;
         };
-        // The app's own files on the host are under …/flatpak/app/<id>/….
-        let flatpak_install = in_flatpak() && program.to_string_lossy().contains("/flatpak/app/");
+        // The app's own files on the host are under …/flatpak/app/<id>/…
+        // (also when its bundled command runs this check on the host).
+        let flatpak_install = program.to_string_lossy().contains("/flatpak/app/");
         let fix = if flatpak_install {
             "Install Gigamap for all users instead (`flatpak install --system` with \
              the downloaded .flatpak file or the Gigamap repository), then remove the \
