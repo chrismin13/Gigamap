@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <vendor>Gigamap</vendor>
+  <vendor_url>https://github.com/chrismin13/Gigamap</vendor_url>
+  <icon_name>com.chrismin13.Gigamap</icon_name>
+
+  <action id="com.chrismin13.Gigamap.worker">
+    <description>Measure exact disk usage and run system cleanups</description>
+    <message>Authentication is required for Gigamap to measure exact disk usage and clean up system files.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/bin/gigamap</annotate>
+  </action>
+</policyconfig>

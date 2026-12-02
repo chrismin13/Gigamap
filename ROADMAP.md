@@ -70,7 +70,7 @@ Reach
 Build and ship pipeline first
 - [x] Dev environment: GTK4/libadwaita in the toolbox (`podman exec` as the user) or `flatpak-builder` with GNOME SDK 50. Crate `gigamap-gtk` opens a window. ✔ Builds and runs. (`scripts/gtk.sh`, GNOME SDK 50; `scripts/check.sh` lints it when the SDK is installed.)
 - [x] Flatpak manifest (GNOME runtime + Rust SDK extension), bundling the static CLI. Inside the sandbox, analysis runs on the host via `flatpak-spawn --host`, the worker via `flatpak-spawn --host pkexec`. The worker launcher refuses to elevate a binary a normal user can write to (a per-user install would let any program swap it and gain root); the app steers to a system-wide install. ✔ Installed bundle shows the same report as the CLI; a user-writable copy is refused. (`flatpak/com.chrismin13.Gigamap.yml`, `scripts/flatpak.sh`. Checked with a `--user` install: category totals match the CLI's; unlocking is refused with the system-wide install hint. 👤 Unlock from a system-wide install, which needs your password.)
-- [ ] CI builds the Flatpak bundle on every push (downloadable artifact) and attaches it to the GitHub Release on tags. ✔ Green run; bundle installs.
+- [x] CI builds the Flatpak bundle on every push (downloadable artifact) and attaches it to the GitHub Release on tags. ✔ Green run; bundle installs. (`.github/workflows/flatpak.yml`, called from `ci.yml` and `release.yml`; also lints `gigamap-gtk` and validates desktop/AppStream metadata. Checked: CI run green and artifact bundle installs; release tag attached `gigamap-<tag>-x86_64.flatpak`.)
 - [x] Screenshot harness so agents can see the UI: app in a headless compositor (e.g. weston in the toolbox), each page captured to PNG. ✔ `scripts/screenshot.sh <page>` produces an image. (GTK's Broadway backend in the GNOME SDK, offline; pages: scanning, overview, unlock.)
 
 Pages
@@ -93,8 +93,8 @@ Alerts
 ## M4 Release
 - [x] App icon, desktop file, AppStream metainfo with screenshots. (`data/icons/`, `data/com.chrismin13.Gigamap.desktop`, `data/com.chrismin13.Gigamap.metainfo.xml`, `data/screenshots/overview{,-dark}.png`; validated with `desktop-file-validate` and `appstreamcli validate --no-net` and installed in the Flatpak.)
 - [x] Privacy statement in README and metainfo: no telemetry, nothing leaves the machine.
-- [ ] Self-hosted Flatpak repo (`.flatpakref`) on GitHub Pages, updated by the release workflow.
-- [ ] COPR RPM with a polkit policy (clear prompt text instead of the generic one).
+- [x] Self-hosted Flatpak repo (`.flatpakref`) on GitHub Pages, updated by the release workflow. (`scripts/flatpak-repo.sh`, `flatpak-pages` job in `release.yml`, GitHub Pages enabled at `https://chrismin13.github.io/Gigamap/`. Checked with throwaway tag `v0.0.0-flatpaktest` — live `.flatpakref` installed cleanly — then deleted the test release and tag. 👤 Optionally add a `FLATPAK_GPG_KEY` repository secret to GPG-sign the repo before the first public release.)
+- [ ] COPR RPM with a polkit policy (clear prompt text instead of the generic one). Spec (`packaging/rpm/gigamap.spec`), `.copr/Makefile` (offline vendored SRPM), and polkit policy (`data/com.chrismin13.Gigamap.policy`, DTD-validated) built and checked via `rpmbuild --rebuild` in a Fedora 45 container. 👤 Create the COPR project on copr.fedorainfracloud.org pointing to this repo (method: Make srpm) and enable GitHub webhook rebuilds.
 - [ ] "Report a problem": copies the report and recent errors for pasting into a GitHub issue (no telemetry).
 - [ ] Security review of the worker and cleanup code; fix findings.
 - [ ] 👤 Beta: a few people on other atomic systems (Silverblue, Bluefin, Aurora) send `gigamap report --json`; fix what differs from expectations.
