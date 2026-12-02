@@ -9,6 +9,8 @@ env:
 
 permissions:
   contents: write
+  pages: write
+  id-token: write
 
 jobs:
   cli:
@@ -59,3 +61,36 @@ jobs:
           mv gigamap.flatpak "$name"
           sha256sum "$name" >"$name.sha256"
           gh release upload --clobber --repo "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$name" "$name.sha256"
+
+  flatpak-pages:
+    name: publish Flatpak repo to GitHub Pages
+    needs: [flatpak]
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: gigamap-flatpak
+      - uses: actions/configure-pages@v5
+        id: pages
+      - name: Install flatpak and ostree
+        run: sudo apt-get update && sudo apt-get install -y flatpak ostree
+      - name: Build Flatpak repository
+        env:
+          FLATPAK_GPG_KEY: ${{ secrets.FLATPAK_GPG_KEY }}
+        run: |
+          if [ -n "$FLATPAK_GPG_KEY" ]; then
+            export FLATPAK_GPG_HOMEDIR=$(mktemp -d)
+            chmod 700 "$FLATPAK_GPG_HOMEDIR"
+            printf '%s' "$FLATPAK_GPG_KEY" | base64 -d | gpg --homedir "$FLATPAK_GPG_HOMEDIR" --batch --import
+            export FLATPAK_GPG_KEY_ID=$(gpg --homedir "$FLATPAK_GPG_HOMEDIR" --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')
+          fi
+          scripts/flatpak-repo.sh gigamap.flatpak _site "${{ steps.pages.outputs.base_url }}"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4
