@@ -215,7 +215,16 @@ print("logs on disk: %.1f MiB (compressed from 400)" % (sub["/logs"]["bytes"] / 
 sys.exit(0 if all(checks) else 1)
 EOF
 
-    if "$bin" inspect system --sample-secs 1 | grep -q "frees"; then
+    local home_cat
+    home_cat=$(python3 -I - "$dir/report.json" "$dir/home" <<'EOF'
+import json, sys
+r = json.load(open(sys.argv[1]))
+fs = next(f for f in r["filesystems"] if f["fs"]["label"] == "gigamap-fixture")
+f = next(f for f in fs["breakdown"]["scan"]["folders"] if f["path"] == sys.argv[2] and f["loose_files"])
+print(f["category"])
+EOF
+    )
+    if "$bin" inspect "$home_cat" --sample-secs 1 | grep -q "frees"; then
         ok "inspect shows exact frees"
     else
         fail "inspect missing frees column"
@@ -266,6 +275,8 @@ EOF
     # Alerts: fill the fixture image until free space enters the low-space band
     # (between 1 GiB where desktops warn and half the 3 GiB disk), check that
     # low-space and growth fire once, stay quiet on repeat, and go quiet below 1 GiB.
+    # Wait for deleted snapshots to be reclaimed first so statvfs sees real free space.
+    btrfs subvolume sync "$dir/home" >/dev/null 2>&1 || true
     btrfs filesystem sync "$dir/home"
     local astate=$dir/alerts-state.json acfg=$dir/alerts-config.json
     "$bin" check --path "$dir/home" --record --json --state "$astate" --config "$acfg" >"$dir/check0.json"

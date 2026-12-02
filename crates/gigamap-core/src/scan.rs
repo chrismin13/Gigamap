@@ -17,7 +17,7 @@ use dashmap::{DashMap, DashSet};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::categories::{CATEGORIES, CategoryId, Rules, fallback};
+use crate::categories::{CATEGORIES, CategoryId, Rules};
 use crate::host::Host;
 use crate::mounts::Mount;
 
@@ -166,7 +166,7 @@ pub fn scan(
     pool.install(|| {
         roots.par_iter().for_each(|root| {
             let local = host.path(&root.mount_point);
-            let cat = rules.match_dir(&root.mount_point).unwrap_or(fallback());
+            let cat = rules.categorize(&root.mount_point);
             walker.walk(&local, cat, None, root);
         });
     });
