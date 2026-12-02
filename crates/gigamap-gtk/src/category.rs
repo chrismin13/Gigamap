@@ -26,6 +26,10 @@ pub struct Context {
     pub open_folder: Rc<dyn Fn(PathBuf)>,
     pub open_cleanup: Rc<dyn Fn()>,
     pub unlock: Rc<dyn Fn()>,
+    /// Show a page (e.g. one item's details) on top of this one, with the
+    /// standard back button.
+    #[allow(dead_code)]
+    pub push: Rc<dyn Fn(&adw::NavigationPage)>,
 }
 
 /// Build an `AdwNavigationPage` for category `id` (e.g. `"flatpak"`, `"os"`,

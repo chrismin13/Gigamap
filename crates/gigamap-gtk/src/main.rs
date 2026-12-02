@@ -524,12 +524,14 @@ fn open_category(app: &Rc<App>, id: &str) {
     let a1 = app.clone();
     let a2 = app.clone();
     let a3 = app.clone();
+    let nav = app.nav.clone();
     let ctx = category::Context {
         window: app.window.clone(),
         toasts: app.toasts.clone(),
         open_folder: Rc::new(move |path| open_folder(&a1, path, None)),
         open_cleanup: Rc::new(move || open_cleanup(&a2)),
         unlock: Rc::new(move || scan(&a3, Who::Root)),
+        push: Rc::new(move |page| nav.push(page)),
     };
     let page = category::build_page(&report, id, &ctx);
     app.nav.push(&page);
