@@ -126,6 +126,13 @@ pub enum Action {
     /// Hand back empty space reserved for file contents on btrfs filesystem
     /// `fs` (its UUID) with a filtered balance (see [`crate::balance`]).
     Balance { fs: String },
+    /// Store each group of identical files of a user's once (see
+    /// [`crate::duplicates`]): the kernel shares only byte-identical data,
+    /// and nothing is deleted.
+    DedupeFiles {
+        user: String,
+        groups: Vec<Vec<PathBuf>>,
+    },
 }
 
 /// Who has to run an action.
@@ -145,7 +152,8 @@ impl Action {
             | Action::ClearShaderCache { user, .. }
             | Action::ClearDevCache { user, .. }
             | Action::TrashVmImages { user, .. }
-            | Action::ClearBrowserCaches { user, .. } => Runner::User(user.clone()),
+            | Action::ClearBrowserCaches { user, .. }
+            | Action::DedupeFiles { user, .. } => Runner::User(user.clone()),
             Action::VacuumJournal { .. }
             | Action::RemovePreviousVersions { .. }
             | Action::ClearUpdateCache
@@ -187,6 +195,8 @@ pub enum Step {
     RunWithWritableSysroot(Vec<String>),
     /// Move a file or folder to the trash of the user running the action.
     Trash(PathBuf),
+    /// Make identical `copies` share the storage of `keep` (FIDEDUPERANGE).
+    Dedupe { keep: PathBuf, copies: Vec<PathBuf> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -614,6 +624,11 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
             together = Some(0);
             (title, Risk::Safe)
         }
+        Action::DedupeFiles { user, groups } => {
+            let u = find_user(host, user)?;
+            crate::duplicates::plan_dedupe(host, &u, groups, &mut items, &mut steps)?;
+            (format!("Store {user}'s identical files once"), Risk::Safe)
+        }
     };
     // An action either deletes or moves to the trash, never a mix.
     let total = together.unwrap_or_else(|| items.iter().map(|i| i.bytes).sum());
@@ -687,6 +702,7 @@ fn run_step(host: &Host, step: &Step) -> Result<()> {
         Step::RemoveTree(p) => Ok(remove::remove_tree(&host.path(p))?),
         Step::RemoveReadOnlyTree(p) => Ok(remove::remove_read_only_tree(&host.path(p))?),
         Step::Trash(p) => trash::put(host, p).map(drop),
+        Step::Dedupe { keep, copies } => crate::duplicates::dedupe(host, keep, copies),
         Step::Run(argv) => run_command(argv, None),
         Step::RunWithWritableSysroot(argv) => {
             let remount_flags = sysroot_remount_flags()?;

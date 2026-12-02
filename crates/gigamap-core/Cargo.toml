@@ -8,6 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# `pure`: Rust only, no C or assembly.
+blake3 = { version = "1", default-features = false, features = ["std", "pure"] }
 dashmap.workspace = true
 libc.workspace = true
 rayon.workspace = true

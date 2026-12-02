@@ -17,6 +17,7 @@ use gigamap_core::suggest::{Risk, Suggestion};
 use gigamap_core::worker::{self, Launcher, Worker};
 
 mod alerts;
+mod duplicates;
 mod files;
 mod json;
 
@@ -83,6 +84,8 @@ enum Command {
     },
     /// List the biggest and oldest single files (default: your home folder)
     Files(files::FilesArgs),
+    /// Find identical files among your own; optionally store them once (--dedupe)
+    Duplicates(duplicates::DuplicatesArgs),
     /// Quick disk-space check (for background alerts, no folder scan)
     Check(alerts::CheckArgs),
     /// Configure background alerts and their 30-minute timer
@@ -113,6 +116,7 @@ fn main() -> Result<()> {
             json,
         } => clean(kind, items, apply, yes, json, how)?,
         Command::Files(args) => files::run(args, how.elevate)?,
+        Command::Duplicates(args) => duplicates::run(args, how.elevate)?,
         Command::Check(args) => alerts::run_check(args)?,
         Command::Alerts(args) => alerts::run_alerts(args)?,
         Command::Worker => {
@@ -1732,7 +1736,10 @@ fn print_plan(p: &Plan) {
                 argv.join(" ")
             ),
             Step::RemoveContents(d) => println!("      empties: {}", d.display()),
-            Step::RemoveTree(_) | Step::RemoveReadOnlyTree(_) | Step::Trash(_) => {}
+            Step::RemoveTree(_)
+            | Step::RemoveReadOnlyTree(_)
+            | Step::Trash(_)
+            | Step::Dedupe { .. } => {}
         }
     }
     if p.trash_bytes > 0 {

@@ -105,6 +105,6 @@ Alerts
 - [ ] Second and external drives (e.g. Steam libraries on ext4/NTFS) in the breakdown.
 - [ ] Bazzite Game Mode: alerts aren't visible there; show missed alerts on return to Desktop Mode.
 - [ ] bootc/composefs layout changes as Fedora adopts them.
-- [ ] Find duplicate files; optional reflink dedupe (stores identical files once) for power users.
+- [x] Find duplicate files; optional reflink dedupe (stores identical files once) for power users. (`gigamap duplicates`: size, then BLAKE3 of both ends, then of everything; hard links once; copies already sharing storage recognized via FIEMAP, so "could free" is real. `--dedupe` is the typed `DedupeFiles` action using FIDEDUPERANGE, run as the owner. Checked in a scratch folder on the btrfs home: found, deduped, contents unchanged, `btrfs fi du` shows them shared.)
 - [ ] Translations (gettext) and accessibility pass.
 - [ ] `ujust` recipe; propose inclusion in Universal Blue images.

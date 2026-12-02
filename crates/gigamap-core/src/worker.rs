@@ -34,7 +34,7 @@ use crate::sample::SampleOptions;
 use crate::sandbox;
 
 /// Bump when requests or responses change incompatibly.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

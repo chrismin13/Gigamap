@@ -17,6 +17,8 @@ gigamap clean             # what can be freed
 gigamap clean <kind>      # preview; add --apply to do it (asks first)
 gigamap clean snapshots <ID>… --apply   # delete chosen snapshots (IDs from the preview)
 gigamap files [folder]    # biggest and oldest single files (--unused, -n, --min-size)
+gigamap duplicates [folder]  # identical files among your own (--min-size, --cross-mounts)
+gigamap duplicates --dedupe  # store them once on btrfs/XFS; deletes nothing (--apply does it)
 gigamap check [--notify]  # quick disk-space check (no scan); --notify sends desktop alerts
 gigamap alerts [enable|disable|set]  # configure alerts and their 30-minute user timer
 ```
@@ -25,7 +27,7 @@ gigamap alerts [enable|disable|set]  # configure alerts and their 30-minute user
 
 ### JSON output
 
-Every command accepts `--json` (`report`, `inspect`, `clean`, `files`, `check`, `alerts`):
+Every command accepts `--json` (`report`, `inspect`, `clean`, `files`, `duplicates`, `check`, `alerts`):
 
 ```sh
 gigamap report --json | jq '{version, used: .filesystems[0].used, free: .filesystems[0].free_estimate}'
