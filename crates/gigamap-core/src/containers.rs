@@ -6,7 +6,6 @@
 //! only complete when running as root.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
@@ -134,7 +133,7 @@ struct ContainerJson {
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(p: &Path) -> Vec<T> {
-    fs::read(p)
+    crate::host::read_file(p)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
@@ -189,8 +188,8 @@ fn read_store(host: &Host, owner: String, path: &Path) -> Option<Store> {
     let container_list: Vec<Container> = containers
         .iter()
         .map(|c| {
-            let config = fs::read_to_string(
-                local
+            let config = crate::host::read_text(
+                &local
                     .join("overlay-containers")
                     .join(&c.id)
                     .join("userdata/config.json"),

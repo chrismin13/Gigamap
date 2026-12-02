@@ -137,12 +137,13 @@ pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> Result<()
         let state = &state;
         let balance_cancel = &balance_cancel;
         s.spawn(move || {
-            for line in input.lines() {
-                let Ok(line) = line else { break };
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let req = serde_json::from_str::<Request>(&line).map_err(|e| e.to_string());
+            let mut input = input;
+            while let Ok(Some(line)) = read_request(&mut input) {
+                let req = match line {
+                    Ok(l) if l.trim().is_empty() => continue,
+                    Ok(l) => serde_json::from_str::<Request>(&l).map_err(|e| e.to_string()),
+                    Err(e) => Err(e),
+                };
                 if let Ok(Request::Cancel) = req {
                     match state.load(Ordering::Acquire) {
                         CANCELLABLE => {
@@ -193,6 +194,46 @@ pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> Result<()
         }
         Ok(())
     })
+}
+
+/// Longest request accepted. Requests are small (a few names, ids or
+/// paths); a longer line is skipped without being kept in memory, so a
+/// misbehaving client can't make the root worker fill it.
+const MAX_REQUEST: u64 = 16 << 20;
+
+/// Read one request line: `None` at end of input, an error message for a
+/// line that is too long or not text.
+fn read_request(input: &mut impl BufRead) -> io::Result<Option<Result<String, String>>> {
+    let mut buf = Vec::new();
+    if io::Read::take(&mut *input, MAX_REQUEST + 1).read_until(b'\n', &mut buf)? == 0 {
+        return Ok(None);
+    }
+    if buf.len() as u64 > MAX_REQUEST && buf.last() != Some(&b'\n') {
+        // Skip the rest of the line.
+        loop {
+            let chunk = input.fill_buf()?;
+            if chunk.is_empty() {
+                break;
+            }
+            match chunk.iter().position(|&b| b == b'\n') {
+                Some(i) => {
+                    input.consume(i + 1);
+                    break;
+                }
+                None => {
+                    let n = chunk.len();
+                    input.consume(n);
+                }
+            }
+        }
+        return Ok(Some(Err(format!(
+            "request longer than {} MiB",
+            MAX_REQUEST >> 20
+        ))));
+    }
+    Ok(Some(
+        String::from_utf8(buf).map_err(|_| "request isn't text (UTF-8)".to_string()),
+    ))
 }
 
 fn handle(

@@ -161,7 +161,7 @@ fn read_installation(
     if !local.join("repo").is_dir() {
         return None;
     }
-    let pinned: HashSet<String> = fs::read_to_string(local.join("repo/config"))
+    let pinned: HashSet<String> = crate::host::read_text(&local.join("repo/config"))
         .ok()
         .and_then(|t| {
             KeyFile::parse(&t).get("core", "xa.pinned").map(|v| {
@@ -182,7 +182,7 @@ fn read_installation(
     let mut refs: Vec<FlatpakRef> = found
         .into_par_iter()
         .filter_map(|(kind, id, arch, branch, dir)| {
-            let meta = KeyFile::parse(&fs::read_to_string(dir.join("metadata")).ok()?);
+            let meta = KeyFile::parse(&crate::host::read_text(&dir.join("metadata")).ok()?);
             // Deployed files are hard links to repo objects: 2 links = ours alone.
             let usage = du::usage(&dir, 2);
             let mut r = FlatpakRef {

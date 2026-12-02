@@ -244,7 +244,7 @@ impl Top {
         Self {
             n,
             floor: AtomicI64::new(i64::MIN),
-            heap: Mutex::new(BinaryHeap::with_capacity(n + 1)),
+            heap: Mutex::new(BinaryHeap::with_capacity(n.min(4096) + 1)),
         }
     }
 

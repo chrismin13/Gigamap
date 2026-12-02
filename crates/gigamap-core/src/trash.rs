@@ -16,18 +16,20 @@
 //!   written; file managers fill in missing entries themselves.
 //! - Must run as the owner of the files, like every action on a user's files.
 
-use std::ffi::{OsStr, OsString};
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::ffi::{CStr, CString, OsStr};
+use std::fs::{self, DirBuilder};
 use std::io::{self, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use rustix::fs::{CWD, RenameFlags};
+use rustix::fs::{AtFlags, Mode, OFlags, RenameFlags, StatxFlags};
 
 use crate::host::Host;
 use crate::mounts::place;
+use crate::remove::open_dir_safely;
 use crate::users;
 
 /// A user's home trash (host path).
@@ -53,14 +55,29 @@ fn put_for(host: &Host, home: &Path, uid: u32, item: &Path) -> Result<Option<Pat
         _ => bail!("can't move {} to the trash", item.display()),
     };
     let local = host.path(item);
-    if fs::symlink_metadata(&local).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
-        return Ok(None);
+    let parent = local.parent().context("no parent folder")?;
+    // Moved by name from its open folder, so the folder can't be swapped for
+    // a link to somewhere else in between (see `remove::open_dir_safely`).
+    let from = match open_dir_safely(parent, true) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        r => r.with_context(|| format!("opening {}", parent.display()))?,
+    };
+    let cname = cstr(name)?;
+    match rustix::fs::statx(&from, &cname, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::TYPE) {
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        r => drop(r.with_context(|| format!("checking {}", item.display()))?),
     }
     let trash = host.path(&home_trash(home));
     if trash.starts_with(&local) || local.starts_with(&trash) {
         bail!("{} holds the trash itself", item.display());
     }
-    match move_into(&trash, &local, name, item.as_os_str()) {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&trash)
+        .with_context(|| format!("creating {}", trash.display()))?;
+    let trash_fd = open_dir_safely(&trash, true)?;
+    match move_into(&trash, &trash_fd, &from, &cname, item.as_os_str()) {
         Ok(p) => return Ok(Some(p)),
         Err(e) if e.raw_os_error() != Some(libc::EXDEV) => {
             return Err(e).with_context(|| format!("moving {} to the trash", item.display()));
@@ -68,20 +85,24 @@ fn put_for(host: &Host, home: &Path, uid: u32, item: &Path) -> Result<Option<Pat
         Err(_) => {} // another filesystem: use its own trash
     }
 
-    let parent = fs::canonicalize(local.parent().context("no parent folder")?)?;
+    let parent = fs::canonicalize(parent)?;
     let top = topdir(host, &parent)?;
     let relative = parent.join(name);
     let relative = relative.strip_prefix(&top).expect("top is an ancestor");
-    let dir = topdir_trash(&top, uid).with_context(|| {
+    let (dir, dir_fd) = topdir_trash(&top, uid).with_context(|| {
         format!(
             "{} is on another disk than your home folder, and that disk has no trash \
              folder Gigamap can use; nothing was moved",
             item.display()
         )
     })?;
-    move_into(&dir, &local, name, relative.as_os_str())
+    move_into(&dir, &dir_fd, &from, &cname, relative.as_os_str())
         .map(Some)
         .with_context(|| format!("moving {} to {}", item.display(), dir.display()))
+}
+
+fn cstr(s: &OsStr) -> io::Result<CString> {
+    CString::new(s.as_bytes()).map_err(io::Error::other)
 }
 
 /// The topmost folder above `dir` (inclusive) that is still on the same
@@ -101,85 +122,109 @@ fn topdir(host: &Host, dir: &Path) -> io::Result<PathBuf> {
 
 /// `$topdir/.Trash/$uid` if an administrator set up `$topdir/.Trash`
 /// (a real folder with the sticky bit), else `$topdir/.Trash-$uid`.
-fn topdir_trash(top: &Path, uid: u32) -> Result<PathBuf> {
+fn topdir_trash(top: &Path, uid: u32) -> Result<(PathBuf, OwnedFd)> {
     let shared = top.join(".Trash");
     if let Ok(md) = fs::symlink_metadata(&shared)
         && md.is_dir()
         && md.mode() & libc::S_ISVTX != 0
     {
         let dir = shared.join(uid.to_string());
-        if own_dir(&dir, uid).is_ok() {
-            return Ok(dir);
+        if let Ok(fd) = own_dir(&dir, uid) {
+            return Ok((dir, fd));
         }
     }
     let dir = top.join(format!(".Trash-{uid}"));
-    own_dir(&dir, uid)?;
-    Ok(dir)
+    let fd = own_dir(&dir, uid)?;
+    Ok((dir, fd))
 }
 
-/// Create `dir` (mode 0700) if missing; it must be a real folder owned by `uid`.
-fn own_dir(dir: &Path, uid: u32) -> Result<()> {
+/// Create `dir` (mode 0700) if missing and open it; it must be a real folder
+/// owned by `uid`. Other users may be able to write next to it, so it's
+/// checked on the open handle, which is then used for everything inside.
+fn own_dir(dir: &Path, uid: u32) -> Result<OwnedFd> {
     match DirBuilder::new().mode(0o700).create(dir) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e.into()),
         _ => {}
     }
-    let md = fs::symlink_metadata(dir)?;
-    if !md.is_dir() || md.uid() != uid {
+    let fd = open_dir_safely(dir, false)?;
+    if rustix::fs::fstat(&fd)?.st_uid != uid {
         bail!("{} isn't a folder you own", dir.display());
     }
-    Ok(())
+    Ok(fd)
 }
 
-/// Write the `.trashinfo` (which reserves a free name), then rename the item
-/// into `trash/files`. `path` is what goes in the info file's `Path=`.
-fn move_into(trash: &Path, item: &Path, name: &OsStr, path: &OsStr) -> io::Result<PathBuf> {
-    let files = trash.join("files");
-    let info = trash.join("info");
-    for d in [&files, &info] {
-        DirBuilder::new().recursive(true).mode(0o700).create(d)?;
-    }
+/// Write the `.trashinfo` (which reserves a free name), then rename `name`
+/// from folder `from` into `trash/files`. `path` is what goes in the info
+/// file's `Path=`; `trash` is the trash folder's path, for messages.
+fn move_into(
+    trash: &Path,
+    trash_fd: &OwnedFd,
+    from: &OwnedFd,
+    name: &CStr,
+    path: &OsStr,
+) -> io::Result<PathBuf> {
+    let sub = |n: &CStr| -> io::Result<OwnedFd> {
+        match rustix::fs::mkdirat(trash_fd, n, Mode::from_raw_mode(0o700)) {
+            Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+            Err(e) => return Err(e.into()),
+        }
+        Ok(rustix::fs::openat(
+            trash_fd,
+            n,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?)
+    };
+    let files = sub(c"files")?;
+    let info = sub(c"info")?;
     let content = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
         encode(path.as_bytes()),
         local_time_now()
     );
+    let base = OsStr::from_bytes(name.to_bytes());
     for n in 1..10_000 {
-        let mut candidate = name.to_os_string();
+        let mut candidate = base.to_os_string();
         if n > 1 {
             candidate.push(format!(".{n}"));
         }
-        let dest = files.join(&candidate);
-        if fs::symlink_metadata(&dest).is_ok() {
+        let dest = cstr(&candidate)?;
+        if rustix::fs::statx(&files, &dest, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::TYPE).is_ok() {
             continue;
         }
-        let mut info_name = candidate.into_vec();
+        let mut info_name = candidate.clone().into_vec();
         info_name.extend_from_slice(b".trashinfo");
-        let info_file = info.join(OsString::from_vec(info_name));
-        let mut f = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&info_file)
-        {
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+        let info_name = CString::new(info_name).map_err(io::Error::other)?;
+        let f = match rustix::fs::openat(
+            &info,
+            &info_name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        ) {
+            Err(rustix::io::Errno::EXIST) => continue,
             r => r?,
         };
-        let moved = f.write_all(content.as_bytes()).and_then(|_| {
-            match rustix::fs::renameat_with(CWD, item, CWD, &dest, RenameFlags::NOREPLACE) {
-                // Filesystems without "don't replace" support; `dest` was
-                // free a moment ago and its name is reserved by the info file.
-                Err(rustix::io::Errno::INVAL) => fs::rename(item, &dest),
-                r => r.map_err(io::Error::from),
-            }
-        });
+        let moved = fs::File::from(f)
+            .write_all(content.as_bytes())
+            .and_then(|_| {
+                match rustix::fs::renameat_with(from, name, &files, &dest, RenameFlags::NOREPLACE) {
+                    // Filesystems without "don't replace" support; `dest` was
+                    // free a moment ago and its name is reserved by the info file.
+                    Err(rustix::io::Errno::INVAL) => {
+                        rustix::fs::renameat(from, name, &files, &dest)
+                    }
+                    r => r,
+                }
+                .map_err(io::Error::from)
+            });
         match moved {
-            Ok(()) => return Ok(dest),
+            Ok(()) => return Ok(trash.join("files").join(candidate)),
             // Taken in the meantime: try the next name.
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let _ = fs::remove_file(&info_file);
+                let _ = rustix::fs::unlinkat(&info, &info_name, AtFlags::empty());
             }
             Err(e) => {
-                let _ = fs::remove_file(&info_file);
+                let _ = rustix::fs::unlinkat(&info, &info_name, AtFlags::empty());
                 return Err(e);
             }
         }

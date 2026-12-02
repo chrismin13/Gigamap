@@ -96,7 +96,7 @@ Alerts
 - [x] Self-hosted Flatpak repo (`.flatpakref`) on GitHub Pages, updated by the release workflow. (`scripts/flatpak-repo.sh`, `flatpak-pages` job in `release.yml`, GitHub Pages enabled at `https://chrismin13.github.io/Gigamap/`. Checked with throwaway tag `v0.0.0-flatpaktest` — live `.flatpakref` installed cleanly — then deleted the test release and tag. 👤 Optionally add a `FLATPAK_GPG_KEY` repository secret to GPG-sign the repo before the first public release.)
 - [ ] COPR RPM with a polkit policy (clear prompt text instead of the generic one). Spec (`packaging/rpm/gigamap.spec`), `.copr/Makefile` (offline vendored SRPM), and polkit policy (`data/com.chrismin13.Gigamap.policy`, DTD-validated) built and checked via `rpmbuild --rebuild` in a Fedora 45 container. 👤 Create the COPR project on copr.fedorainfracloud.org pointing to this repo (method: Make srpm) and enable GitHub webhook rebuilds.
 - [ ] "Report a problem": copies the report and recent errors for pasting into a GitHub issue (no telemetry).
-- [ ] Security review of the worker and cleanup code; fix findings.
+- [x] Security review of the worker and cleanup code; fix findings. (Findings and fixes in the commit message.)
 - [ ] 👤 Beta: a few people on other atomic systems (Silverblue, Bluefin, Aurora) send `gigamap report --json`; fix what differs from expectations.
 - [ ] 👤 First public release.
 

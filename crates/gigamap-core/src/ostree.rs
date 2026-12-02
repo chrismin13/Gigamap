@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -181,7 +180,7 @@ impl OsStorage {
 
 /// `None` if rpm-ostree isn't available (not an rpm-ostree system).
 pub fn deployments() -> Option<Vec<Deployment>> {
-    let out = Command::new("rpm-ostree")
+    let out = crate::cleanup::tool_command("rpm-ostree")
         .args(["status", "--json"])
         .output()
         .ok()?;

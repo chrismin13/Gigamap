@@ -16,7 +16,7 @@ use std::fs::File;
 use std::io::Read;
 use std::os::fd::AsFd;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -243,9 +243,8 @@ pub fn apply(
         };
         on_progress(&progress);
         // Its output would mix with the worker's messages on stdout.
-        let mut child = Command::new(&argv[0])
+        let mut child = cleanup::tool_command(&argv[0])
             .args(&argv[1..])
-            .current_dir("/")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -259,10 +258,9 @@ pub fn apply(
             if cancel.load(Ordering::Acquire) && !cancel_sent {
                 // Returns once the chunk being moved is done. Fails if the
                 // kernel hasn't started yet: then try again next round.
-                cancel_sent = Command::new("btrfs")
+                cancel_sent = cleanup::tool_command("btrfs")
                     .args(["balance", "cancel"])
                     .arg(&t.mount)
-                    .current_dir("/")
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())

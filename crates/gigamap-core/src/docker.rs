@@ -134,7 +134,8 @@ fn dockerd_uids(host: &Host) -> HashSet<u32> {
 
 /// `data-root` from a daemon.json, if set.
 fn data_root(host: &Host, config: &Path) -> Option<PathBuf> {
-    let v: serde_json::Value = serde_json::from_slice(&fs::read(host.path(config)).ok()?).ok()?;
+    let v: serde_json::Value =
+        serde_json::from_slice(&crate::host::read_file(&host.path(config)).ok()?).ok()?;
     Some(PathBuf::from(v.get("data-root")?.as_str()?)).filter(|p| p.is_absolute())
 }
 
@@ -202,7 +203,7 @@ fn classic_driver(root: &Path) -> Option<String> {
 }
 
 fn read(p: &Path) -> Option<String> {
-    fs::read_to_string(p).ok().map(|s| s.trim().to_string())
+    crate::host::read_text(p).ok().map(|s| s.trim().to_string())
 }
 
 /// Where a layer's files are for each storage driver.
@@ -297,7 +298,7 @@ fn read_disk(root: &Path, driver: &str, store: &mut Store) {
 
     // Image names from repositories.json: {"Repositories": {repo: {ref: id}}}.
     let mut names: HashMap<String, Vec<String>> = HashMap::new();
-    if let Some(v) = fs::read(meta.join("repositories.json"))
+    if let Some(v) = crate::host::read_file(&meta.join("repositories.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
         && let Some(repos) = v.get("Repositories").and_then(|r| r.as_object())
@@ -334,7 +335,7 @@ fn read_disk(root: &Path, driver: &str, store: &mut Store) {
         if parents.contains(&id) {
             continue;
         }
-        let cfg: Option<ImageConfig> = fs::read(e.path())
+        let cfg: Option<ImageConfig> = crate::host::read_file(&e.path())
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok());
         let diffs = cfg
@@ -358,7 +359,8 @@ fn read_disk(root: &Path, driver: &str, store: &mut Store) {
         .flatten()
         .flatten()
         .filter_map(|e| {
-            serde_json::from_slice(&fs::read(e.path().join("config.v2.json")).ok()?).ok()
+            serde_json::from_slice(&crate::host::read_file(&e.path().join("config.v2.json")).ok()?)
+                .ok()
         })
         .collect();
     // A container's own writable layer, and its folder (settings, logs).

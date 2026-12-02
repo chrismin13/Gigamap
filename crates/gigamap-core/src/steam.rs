@@ -161,7 +161,7 @@ fn resolve(host: &Host, p: &Path) -> Option<PathBuf> {
 fn library_paths(host: &Host, root: &Path) -> Vec<PathBuf> {
     let mut out = vec![root.to_path_buf()];
     for f in ["config/libraryfolders.vdf", "steamapps/libraryfolders.vdf"] {
-        let Ok(text) = fs::read_to_string(host.path(&root.join(f))) else {
+        let Ok(text) = crate::host::read_text(&host.path(&root.join(f))) else {
             continue;
         };
         let doc = vdf::parse(&text);
@@ -205,7 +205,7 @@ fn read_library(host: &Host, path: PathBuf) -> Library {
     let manifests: Vec<vdf::Obj> = list_dir(host, &apps)
         .into_iter()
         .filter(|n| n.starts_with("appmanifest_") && n.ends_with(".acf"))
-        .filter_map(|n| fs::read_to_string(host.path(&apps.join(n))).ok())
+        .filter_map(|n| crate::host::read_text(&host.path(&apps.join(n))).ok())
         .filter_map(|t| vdf::parse(&t).obj("AppState").cloned())
         .collect();
     let mut games: Vec<Game> = manifests

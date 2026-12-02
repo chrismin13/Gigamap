@@ -711,15 +711,28 @@ fn run_step(host: &Host, step: &Step) -> Result<()> {
     }
 }
 
+/// Where a root process looks for the system's tools. Not inherited: a
+/// `PATH` kept from a user (`sudo -E`, other ways of becoming root) may name
+/// folders that user can change.
+const ROOT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+
+/// A command for a cleanup tool, run from `/` so a project's settings
+/// (.npmrc, go.mod…) in the current folder don't change what it does. As
+/// root it is looked up only in the system's own folders.
+pub(crate) fn tool_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir("/");
+    if rustix::process::geteuid().is_root() {
+        cmd.env("PATH", ROOT_PATH);
+    }
+    cmd
+}
+
 fn run_command(argv: &[String], sysroot_remount_flags: Option<libc::c_ulong>) -> Result<()> {
     use std::os::unix::process::CommandExt;
-    // From `/`, so a project's settings (.npmrc, go.mod…) in the
-    // current folder don't change what a tool does.
     // Output goes to stderr: in the worker, stdout carries its replies.
-    let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .current_dir("/")
-        .stdout(std::io::stderr());
+    let mut cmd = tool_command(&argv[0]);
+    cmd.args(&argv[1..]).stdout(std::io::stderr());
     if let Some(flags) = sysroot_remount_flags {
         // SAFETY: only async-signal-safe syscalls (unshare, mount) with no
         // allocations or locks, running in the forked child before exec.

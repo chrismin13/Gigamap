@@ -295,7 +295,7 @@ fn xml_files(host: &Host, dir: &Path) -> Vec<(PathBuf, String)> {
         .filter(|e| e.path().extension().is_some_and(|x| x == "xml"))
         .filter_map(|e| {
             let p = dir.join(e.file_name());
-            Some((p, fs::read_to_string(e.path()).ok()?))
+            Some((p, crate::host::read_text(&e.path()).ok()?))
         })
         .collect();
     out.sort();
@@ -449,7 +449,7 @@ fn vbox_vms(host: &Host, home: &Path, owner: &str, vms: &mut Vec<Vm>, dirs: &mut
         ".config/VirtualBox/VirtualBox.xml",
         ".VirtualBox/VirtualBox.xml",
     ] {
-        if let Ok(x) = fs::read_to_string(host.path(&home.join(reg))) {
+        if let Ok(x) = crate::host::read_text(&host.path(&home.join(reg))) {
             files.extend(
                 tags(&x, "MachineEntry")
                     .into_iter()
@@ -472,7 +472,7 @@ fn vbox_vms(host: &Host, home: &Path, owner: &str, vms: &mut Vec<Vm>, dirs: &mut
         }
     }
     for f in dedup(files) {
-        let Ok(x) = fs::read_to_string(host.path(&f)) else {
+        let Ok(x) = crate::host::read_text(&host.path(&f)) else {
             continue;
         };
         let Some(dir) = f.parent() else { continue };
@@ -517,7 +517,7 @@ fn quickemu_vms(host: &Host, home: &Path, owner: &str, vms: &mut Vec<Vm>, dirs: 
             {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(&p) else {
+            let Ok(text) = crate::host::read_text(&p) else {
                 continue;
             };
             if !text
@@ -575,7 +575,7 @@ fn read_image(host: &Host, path: &Path, users: &[User]) -> Option<DiskImage> {
     let mut head = [0u8; 512];
     let mut iso = [0u8; 5];
     let mut n = 0;
-    let mut f = fs::File::open(&local).ok();
+    let mut f = crate::host::open_file(&local).ok();
     if let Some(f) = f.as_mut() {
         n = f.read(&mut head).unwrap_or(0);
         if f.seek(SeekFrom::Start(0x8001)).is_ok() && f.read_exact(&mut iso).is_err() {
