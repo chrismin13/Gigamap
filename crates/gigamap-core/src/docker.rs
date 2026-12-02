@@ -903,10 +903,10 @@ mod tests {
                 &"x".repeat(size),
             );
         };
-        layer("c1", None, "sha256:d1", "base", 40_000);
-        layer("c2", Some("c1"), "sha256:d2", "app", 20_000);
-        layer("c3", Some("c1"), "sha256:d3", "old", 30_000);
-        write(&d.join("overlay2/buildstep/diff/f"), &"x".repeat(50_000));
+        layer("c1", None, "sha256:d1", "base", 400_000);
+        layer("c2", Some("c1"), "sha256:d2", "app", 200_000);
+        layer("c3", Some("c1"), "sha256:d3", "old", 300_000);
+        write(&d.join("overlay2/buildstep/diff/f"), &"x".repeat(500_000));
         let img = |id: &str, diffs: &[&str]| {
             write(
                 &meta.join("imagedb/content/sha256").join(id),
@@ -925,9 +925,11 @@ mod tests {
                 "MountPoints":{"/data":{"Type":"volume","Name":"db"}}}"#,
         );
         write(&meta.join("layerdb/mounts/ctr1/mount-id"), "rw1");
-        write(&d.join("overlay2/rw1/diff/f"), &"x".repeat(10_000));
+        write(&d.join("overlay2/rw1/diff/f"), &"x".repeat(100_000));
         write(&d.join("volumes/db/_data/f"), "x");
 
+        // Sizes are what the files take on disk: large enough that block
+        // and directory overhead (4 KiB each on ext4) can't cross a bound.
         let host = Host::new(&root);
         let stores = analyze(&host, &[]);
         assert_eq!(stores.len(), 1);
@@ -939,12 +941,12 @@ mod tests {
         assert_eq!(a.used_by, ["web"]);
         assert!(b.used_by.is_empty() && b.names.is_empty());
         // The shared base layer is in both sizes but in neither unique size.
-        assert!(a.bytes > a.unique_bytes && a.unique_bytes >= 20_000 && a.unique_bytes < 30_000);
-        assert!(b.unique_bytes >= 30_000 && b.unique_bytes < 40_000);
-        assert!(s.containers[0].bytes >= 10_000 && s.containers[0].bytes < 20_000);
+        assert!(a.bytes > a.unique_bytes && a.unique_bytes >= 200_000 && a.unique_bytes < 300_000);
+        assert!(b.unique_bytes >= 300_000 && b.unique_bytes < 400_000);
+        assert!(s.containers[0].bytes >= 100_000 && s.containers[0].bytes < 200_000);
         assert_eq!(s.volumes[0].used_by, ["web"]);
         // Only the leftover build step is build cache.
-        assert!(s.build_cache_bytes >= 50_000 && s.build_cache_bytes < 60_000);
+        assert!(s.build_cache_bytes >= 500_000 && s.build_cache_bytes < 600_000);
 
         let (mut items, mut steps) = (Vec::new(), Vec::new());
         let ids = ["sha256:aaa".to_string()];
