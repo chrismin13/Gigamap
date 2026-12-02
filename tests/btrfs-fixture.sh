@@ -266,18 +266,24 @@ EOF
     # Alerts: fill the fixture image until free space enters the low-space band
     # (between 1 GiB where desktops warn and half the 3 GiB disk), check that
     # low-space and growth fire once, stay quiet on repeat, and go quiet below 1 GiB.
+    btrfs filesystem sync "$dir/home"
     local astate=$dir/alerts-state.json acfg=$dir/alerts-config.json
     "$bin" check --path "$dir/home" --record --json --state "$astate" --config "$acfg" >"$dir/check0.json"
     local fill_mb
-    fill_mb=$(python3 -I -c 'import os, sys; st=os.statvfs(sys.argv[1]); free=st.f_bavail*st.f_frsize; print(max(0, (free - (1280<<20)) >> 20))' "$dir/home")
+    for _ in 1 2; do
+        fill_mb=$(python3 -I -c 'import os, sys; st=os.statvfs(sys.argv[1]); free=st.f_bavail*st.f_frsize; print(max(0, (free - (1200<<20)) >> 20))' "$dir/home")
+        if (( fill_mb > 32 )); then
+            dd if=/dev/zero of="$dir/home/fill.bin" bs=1M count="$fill_mb" conv=notrunc oflag=append status=none
+            btrfs filesystem sync "$dir/home"
+        fi
+    done
+    "$bin" check --path "$dir/home" --record --json --state "$astate" --config "$acfg" --growth-gib 0.3 >"$dir/check1.json"
+    "$bin" check --path "$dir/home" --record --json --state "$astate" --config "$acfg" --growth-gib 0.3 >"$dir/check2.json"
+    fill_mb=$(python3 -I -c 'import os, sys; st=os.statvfs(sys.argv[1]); free=st.f_bavail*st.f_frsize; print(max(0, (free - (768<<20)) >> 20))' "$dir/home")
     if (( fill_mb > 0 )); then
-        dd if=/dev/zero of="$dir/home/fill.bin" bs=1M count="$fill_mb" status=none
-        sync
+        dd if=/dev/zero of="$dir/home/fill2.bin" bs=1M count="$fill_mb" status=none
+        btrfs filesystem sync "$dir/home"
     fi
-    "$bin" check --path "$dir/home" --record --json --state "$astate" --config "$acfg" --growth-gib 0.5 >"$dir/check1.json"
-    "$bin" check --path "$dir/home" --record --json --state "$astate" --config "$acfg" --growth-gib 0.5 >"$dir/check2.json"
-    dd if=/dev/zero of="$dir/home/fill2.bin" bs=1M count=512 status=none
-    sync
     "$bin" check --path "$dir/home" --json --state "$dir/alerts-state-fresh.json" --config "$acfg" >"$dir/check3.json"
     rm -f "$dir/home/fill.bin" "$dir/home/fill2.bin"
     python3 -I - "$dir/check0.json" "$dir/check1.json" "$dir/check2.json" "$dir/check3.json" <<'EOF' || failed=1
