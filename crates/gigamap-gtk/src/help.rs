@@ -255,7 +255,7 @@ pub fn help_button(term: Term) -> gtk::MenuButton {
     let pop = gtk::Popover::builder().child(&body).build();
 
     let btn = gtk::MenuButton::builder()
-        .icon_name("dialog-question-symbolic")
+        .icon_name("help-about-symbolic")
         .popover(&pop)
         .tooltip_text(format!("What's this? ({})", term.title()))
         .valign(gtk::Align::Center)

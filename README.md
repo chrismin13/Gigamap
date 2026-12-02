@@ -46,6 +46,7 @@ Every output is a JSON object with a top-level `"version"` integer (currently `1
 flatpak install flathub org.gnome.Sdk//50 org.freedesktop.Sdk.Extension.rust-stable//25.08
 scripts/gtk.sh run                 # build and open the app
 scripts/screenshot.sh overview     # capture a page to target/screenshots/ (no screen needed)
+GIGAMAP_DRY_RUN=1 scripts/gtk.sh run   # the app, but cleanups only pretend
 scripts/flatpak.sh                 # build the Flatpak bundle (needs org.flatpak.Builder)
 ```
 

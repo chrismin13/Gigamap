@@ -46,6 +46,7 @@ const PAGES: &[&str] = &[
     "explorer",
     "cleanup",
     "cleanup-preview",
+    "cleanup-results",
     "category-flatpak",
     "category-containers",
     "category-os",
@@ -76,6 +77,8 @@ pub struct App {
     elevated: Cell<bool>,
     last_scan: RefCell<Option<Instant>>,
     was_inactive: Cell<bool>,
+    /// A cleanup is running: don't rescan behind its back.
+    cleaning: Rc<Cell<bool>>,
     screenshot: Option<Screenshot>,
 }
 
@@ -174,6 +177,7 @@ fn build(gtk_app: &adw::Application, screenshot: Option<Screenshot>) {
         elevated: Cell::new(false),
         last_scan: RefCell::new(None),
         was_inactive: Cell::new(false),
+        cleaning: Rc::new(Cell::new(false)),
         screenshot,
     });
     app.window.set_application(Some(gtk_app));
@@ -303,7 +307,7 @@ fn setup_focus_refresh(app: &Rc<App>) {
         if !a.was_inactive.replace(false) {
             return;
         }
-        if a.active_scan.borrow().is_some() || a.report.borrow().is_none() {
+        if a.active_scan.borrow().is_some() || a.report.borrow().is_none() || a.cleaning.get() {
             return;
         }
         let stale = a
@@ -482,8 +486,8 @@ fn finish_screenshot_after_report(app: &Rc<App>, elevated: bool) {
             open_cleanup(app);
             capture_later(app);
         }
-        Some("cleanup-preview") => {
-            open_cleanup_preview_shot(app);
+        Some(p @ ("cleanup-preview" | "cleanup-results")) => {
+            open_cleanup_shot(app, p == "cleanup-results");
         }
         Some(p) if p.starts_with("category-") => {
             let id = &p["category-".len()..];
@@ -547,8 +551,12 @@ fn cleanup_context(app: &Rc<App>) -> cleanup::Context {
     cleanup::Context {
         window: app.window.clone(),
         nav: app.nav.clone(),
+        toasts: app.toasts.clone(),
         root: app.root.clone(),
         elevated: app.elevated.get(),
+        // Screenshots never change anything.
+        dry_run: app.screenshot.is_some() || std::env::var_os("GIGAMAP_DRY_RUN").is_some(),
+        busy: app.cleaning.clone(),
         on_finished: Rc::new(move || {
             let who = if a.elevated.get() {
                 Who::Root
@@ -568,29 +576,39 @@ fn open_cleanup(app: &Rc<App>) {
     app.nav.push(&page);
 }
 
-fn open_cleanup_preview_shot(app: &Rc<App>) {
+/// Screenshots: preview (and, with `results`, a dry run) of the first few
+/// safe suggestions. Never changes anything.
+fn open_cleanup_shot(app: &Rc<App>, results: bool) {
     let Some(report) = app.report.borrow().clone() else {
         return;
     };
-    // Dry-run preview of up to 3 safe suggestions (read-only; never applies).
-    let picked: Vec<_> = report
+    let ctx = cleanup_context(app);
+    assert!(ctx.dry_run, "screenshots only ever do dry runs");
+    let chosen: Vec<cleanup::Chosen> = report
         .suggestions
         .iter()
-        .filter(|s| s.risk == gigamap_core::suggest::Risk::Safe)
+        .filter(|s| s.risk == gigamap_core::suggest::Risk::Safe && s.kind != "balance")
         .take(3)
-        .cloned()
+        .flat_map(|s| {
+            s.actions.iter().map(|a| cleanup::Chosen {
+                title: s.title.clone(),
+                action: a.clone(),
+            })
+        })
         .collect();
-    if picked.is_empty() {
-        open_cleanup(app);
+    open_cleanup(app);
+    if chosen.is_empty() {
         capture_later(app);
         return;
     }
     let a = app.clone();
-    cleanup::push_preview(
-        picked,
-        cleanup_context(app),
-        Some(Box::new(move || capture_later(&a))),
-    );
+    let done: Box<dyn FnOnce()> = Box::new(move || capture_later(&a));
+    let shot = if results {
+        cleanup::Shot::Results(done)
+    } else {
+        cleanup::Shot::Preview(done)
+    };
+    cleanup::push_preview(chosen, ctx, Some(shot));
 }
 
 fn show_shortcuts(parent: &adw::ApplicationWindow) {

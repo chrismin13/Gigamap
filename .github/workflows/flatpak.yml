@@ -55,6 +55,7 @@ jobs:
             --env=PATH=/usr/lib/sdk/rust-stable/bin:/usr/bin --cwd="$PWD" \
             --command=sh org.gnome.Sdk//50 -ec '
               cargo clippy -q --locked --no-deps -p gigamap-gtk --all-targets -- -D warnings
+              cargo test -q --locked -p gigamap-gtk
               desktop-file-validate data/com.chrismin13.Gigamap.desktop
               appstreamcli validate --no-net data/com.chrismin13.Gigamap.metainfo.xml
             '
