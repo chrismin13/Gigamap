@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use gigamap_core::categories::CATEGORIES;
+use gigamap_core::categories::{CATEGORIES, Rules};
 use gigamap_core::cleanup::{self, Action, Plan, Runner, Step};
 use gigamap_core::containers::ContainerKind;
 use gigamap_core::host::Host;
@@ -540,7 +540,11 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
         "containers" => print_containers(r),
         "os" => print_os(r),
         "snapshots" => print_snapshots(r),
+        "games" => print_steam(r),
         _ => {}
+    }
+    if matches!(id, "caches" | "home") {
+        print_dev_caches(r);
     }
 
     let folders: Vec<_> = r
@@ -571,20 +575,23 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
         println!();
     }
 
-    let prefix = match id {
-        "flatpak" | "flatpak-data" => "flatpak-",
-        "containers" => "container-",
-        "caches" => "user-caches",
-        "trash" => "empty-trash",
-        "logs" => "journal-",
-        "os" => "os-",
-        "snapshots" => "snapshots",
-        _ => "\0",
+    let prefixes: &[&str] = match id {
+        "flatpak" | "flatpak-data" => &["flatpak-"],
+        "containers" => &["container-"],
+        "caches" => &["user-caches", "dev-"],
+        "home" => &["dev-"],
+        "homebrew" => &["dev-homebrew"],
+        "games" => &["steam-"],
+        "trash" => &["empty-trash"],
+        "logs" => &["journal-"],
+        "os" => &["os-"],
+        "snapshots" => &["snapshots"],
+        _ => &[],
     };
     let related: Vec<Suggestion> = r
         .suggestions
         .iter()
-        .filter(|s| s.kind.starts_with(prefix))
+        .filter(|s| prefixes.iter().any(|p| s.kind.starts_with(p)))
         .cloned()
         .collect();
     if !related.is_empty() {
@@ -720,6 +727,141 @@ fn print_containers(r: &Report) {
     }
     println!(
         "  Containers hold whatever you installed in them, so Gigamap never suggests deleting them."
+    );
+    println!();
+}
+
+fn print_steam(r: &Report) {
+    let Some(st) = &r.steam else { return };
+    for i in &st.installs {
+        let from = if i.flatpak { "Flathub" } else { "your system" };
+        let running = if i.running { "  (running now)" } else { "" };
+        println!("  {}'s Steam (from {from}){running}", i.user);
+        println!("    Steam's folder: {}", i.root.display());
+        println!("    Library folders (where games are installed):");
+        for l in &i.libraries {
+            let note = if l.available {
+                let bytes: u64 = l
+                    .games
+                    .iter()
+                    .map(|g| g.bytes + g.workshop_bytes)
+                    .chain(l.shader_caches.iter().chain(&l.prefixes).map(|c| c.bytes))
+                    .sum();
+                format!(
+                    "{} games, {} with their caches",
+                    l.games.len(),
+                    human(bytes)
+                )
+            } else {
+                "not found; is the drive connected?".into()
+            };
+            println!("      {}  ({note})", l.path.display());
+        }
+        println!();
+        let mut games: Vec<_> = i.libraries.iter().flat_map(|l| &l.games).collect();
+        games.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+        let shaders = |appid: &str| -> u64 {
+            i.libraries
+                .iter()
+                .flat_map(|l| &l.shader_caches)
+                .filter(|c| c.appid == appid)
+                .map(|c| c.bytes)
+                .sum()
+        };
+        let prefix = |appid: &str| -> u64 {
+            i.libraries
+                .iter()
+                .flat_map(|l| &l.prefixes)
+                .filter(|c| c.appid == appid)
+                .map(|c| c.bytes)
+                .sum()
+        };
+        if !games.is_empty() {
+            println!(
+                "    {:<30} {:>10} {:>10} {:>10} {:>10} {:>10}  last played",
+                "Game", "size", "Steam says", "mods", "shaders", "Windows"
+            );
+            for g in games {
+                println!(
+                    "    {:<30} {:>10} {:>10} {:>10} {:>10} {:>10}  {}",
+                    short(&g.name, 30),
+                    human(g.bytes),
+                    human(g.steam_bytes),
+                    human(g.workshop_bytes),
+                    human(shaders(&g.appid)),
+                    human(prefix(&g.appid)),
+                    g.last_played
+                        .map(|t| date(t as i64))
+                        .unwrap_or_else(|| "never".into())
+                );
+            }
+            println!();
+        }
+        let orphans: Vec<_> = i
+            .libraries
+            .iter()
+            .flat_map(|l| l.shader_caches.iter().chain(&l.prefixes))
+            .filter(|c| c.game.is_none() && c.bytes > 0)
+            .collect();
+        if !orphans.is_empty() {
+            println!("    Folders for games that aren't installed (or non-Steam games):");
+            for c in orphans {
+                println!("      {:>10}  {}", human(c.bytes), c.path.display());
+            }
+            println!();
+        }
+    }
+    if !st.installs.is_empty() {
+        note(
+            "\"Steam says\" is the size in Steam's records. \"Mods\" are Steam Workshop \
+             downloads. \"Shaders\" are graphics programs Steam keeps ready-made; they can \
+             be cleared. \"Windows\" is the Windows setup (Proton prefix) Steam makes to run \
+             Windows games; it can hold saved games, so Gigamap never offers to delete it. \
+             Uninstall games from Steam itself.",
+        );
+        println!();
+    }
+}
+
+fn print_dev_caches(r: &Report) {
+    let Some(dc) = &r.dev_caches else { return };
+    if dc.caches.is_empty() {
+        return;
+    }
+    let rules = Rules::builtin();
+    println!(
+        "  {:<38} {:>10} {:>10}  counted under",
+        "Developer tools' caches", "size", "frees"
+    );
+    for c in &dc.caches {
+        let under = c
+            .paths
+            .first()
+            .map(|p| CATEGORIES[rules.categorize(p)].name)
+            .unwrap_or("");
+        println!(
+            "    {:<36} {:>10} {:>10}  {under}",
+            short(&format!("{} ({})", c.tool.name(), c.user), 36),
+            human(c.bytes),
+            human(c.exclusive_bytes)
+        );
+        if let Some(argv) = &c.command {
+            println!("      cleaned with `{}`:", argv.join(" "));
+            for p in &c.paths[..c.command_paths] {
+                println!("        {}", p.display());
+            }
+        }
+        if c.paths.len() > c.command_paths {
+            println!("      cleaned by deleting:");
+            for p in &c.paths[c.command_paths..] {
+                println!("        {}", p.display());
+            }
+        }
+    }
+    note(
+        "These are downloads and build files programming tools keep to work faster. \
+         They're re-downloaded or rebuilt when needed. \"Frees\" leaves out files your \
+         projects share with the cache.",
     );
     println!();
 }
@@ -1042,7 +1184,7 @@ fn print_plan(p: &Plan) {
         match st {
             Step::Run(argv) => println!("      runs: {}", argv.join(" ")),
             Step::RemoveContents(d) => println!("      empties: {}", d.display()),
-            Step::RemoveTree(_) | Step::Trash(_) => {}
+            Step::RemoveTree(_) | Step::RemoveReadOnlyTree(_) | Step::Trash(_) => {}
         }
     }
     if p.trash_bytes > 0 {

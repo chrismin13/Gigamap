@@ -55,8 +55,8 @@ Exact numbers everywhere
 - [ ] Sampler attributes samples to items (each Flatpak ref, container, top folder) so `inspect` shows exact "frees" with `--root`. ✔ Fixture, and real disk totals add up.
 
 More things that use space
-- [ ] Steam: library folders (`libraryfolders.vdf`), per-game sizes from app manifests, shader cache. Action: clear shader caches.
-- [ ] Developer caches as named items with actions: cargo, npm/pnpm/bun, pip/uv, go, Homebrew (`brew cleanup`).
+- [x] Steam: library folders (`libraryfolders.vdf`), per-game sizes from app manifests, shader cache. Action: clear shader caches.
+- [x] Developer caches as named items with actions: cargo, npm/pnpm/bun, pip/uv, go, Homebrew (`brew cleanup`).
 - [ ] Virtual machine disks: real vs. apparent size of sparse images; which VM owns each.
 - [ ] Docker (rootful and rootless), alongside podman.
 - [ ] Crash dumps (`/var/lib/systemd/coredump`), thumbnails, browser caches.

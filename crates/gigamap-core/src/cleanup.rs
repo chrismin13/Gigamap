@@ -21,12 +21,14 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::containers;
+use crate::devcaches::{self, DevTool};
 use crate::du;
 use crate::flatpak::{self, RefKind};
 use crate::host::Host;
 use crate::mounts;
 use crate::ostree;
 use crate::remove;
+use crate::steam;
 use crate::suggest::Risk;
 use crate::trash;
 use crate::users::{self, User};
@@ -90,6 +92,15 @@ pub enum Action {
     /// Delete btrfs snapshots on filesystem `fs` (its UUID), each named by
     /// its subvolume UUID. Snapper's go through snapper.
     DeleteSnapshots { fs: String, snapshots: Vec<String> },
+    /// Delete Steam's shader caches in every library folder of a user's
+    /// Steam (or only those of the given app ids). Refused while Steam runs.
+    ClearShaderCache {
+        user: String,
+        app_ids: Option<Vec<String>>,
+    },
+    /// Clear one developer tool's download/build cache, with the tool's own
+    /// command when it's installed.
+    ClearDevCache { user: String, tool: DevTool },
 }
 
 /// Who has to run an action.
@@ -105,7 +116,9 @@ impl Action {
         match self {
             Action::ClearCache { user, .. }
             | Action::EmptyTrash { user }
-            | Action::RemoveAppData { user, .. } => Runner::User(user.clone()),
+            | Action::RemoveAppData { user, .. }
+            | Action::ClearShaderCache { user, .. }
+            | Action::ClearDevCache { user, .. } => Runner::User(user.clone()),
             Action::VacuumJournal { .. }
             | Action::RemovePreviousVersions { .. }
             | Action::ClearUpdateCache
@@ -126,6 +139,9 @@ pub enum Step {
     RemoveContents(PathBuf),
     /// Delete a directory tree or file.
     RemoveTree(PathBuf),
+    /// Delete a directory tree whose folders are write-protected (Go's
+    /// module cache), making each writable first.
+    RemoveReadOnlyTree(PathBuf),
     /// Run a command (argv).
     Run(Vec<String>),
     /// Move a file or folder to the trash of the user running the action.
@@ -199,9 +215,11 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
             let u = find_user(host, user)?;
             let dir = u.home.join(".cache");
             let names: Vec<String> = match entries {
+                // Developer tools' caches have their own actions.
                 None => list_names(host, &dir)
                     .into_iter()
                     .filter(|n| !LIVE_CACHE_ENTRIES.contains(&n.as_str()))
+                    .filter(|n| !devcaches::dot_cache_entries().any(|d| d == n))
                     .collect(),
                 Some(e) => {
                     if let Some(bad) = e.iter().find(|n| !valid_name(n)) {
@@ -464,6 +482,22 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
             (items, steps, together) = (i, s, Some(t));
             ("Delete selected snapshots".into(), Risk::Caution)
         }
+        Action::ClearShaderCache { user, app_ids } => {
+            let u = find_user(host, user)?;
+            let title = steam::plan_clear_shader_cache(
+                host,
+                &u,
+                app_ids.as_deref(),
+                &mut items,
+                &mut steps,
+            )?;
+            (title, Risk::Safe)
+        }
+        Action::ClearDevCache { user, tool } => {
+            let u = find_user(host, user)?;
+            let title = devcaches::plan_clear(host, &u, *tool, &mut items, &mut steps)?;
+            (title, Risk::Safe)
+        }
     };
     // An action either deletes or moves to the trash, never a mix.
     let total = together.unwrap_or_else(|| items.iter().map(|i| i.bytes).sum());
@@ -531,10 +565,14 @@ fn run_step(host: &Host, step: &Step) -> Result<()> {
         // Neither follows symlinks nor leaves the disk/mount it starts on.
         Step::RemoveContents(dir) => Ok(remove::remove_contents(&host.path(dir))?),
         Step::RemoveTree(p) => Ok(remove::remove_tree(&host.path(p))?),
+        Step::RemoveReadOnlyTree(p) => Ok(remove::remove_read_only_tree(&host.path(p))?),
         Step::Trash(p) => trash::put(host, p).map(drop),
         Step::Run(argv) => {
+            // From `/`, so a project's settings (.npmrc, go.mod…) in the
+            // current folder don't change what a tool does.
             let status = Command::new(&argv[0])
                 .args(&argv[1..])
+                .current_dir("/")
                 .status()
                 .with_context(|| format!("running {}", argv[0]))?;
             if !status.success() {
@@ -567,7 +605,8 @@ mod tests {
         )
         .unwrap();
         for d in [
-            ".cache/pip/x",
+            ".cache/app/x",
+            ".cache/pip/wheels",
             ".cache/thumbnails",
             ".local/share/Trash/files/old",
             ".local/share/Trash/info",
@@ -576,7 +615,7 @@ mod tests {
         ] {
             fs::create_dir_all(home.join(d)).unwrap();
         }
-        fs::write(home.join(".cache/pip/x/a.whl"), vec![1u8; 100_000]).unwrap();
+        fs::write(home.join(".cache/app/x/a.whl"), vec![1u8; 100_000]).unwrap();
         fs::write(home.join(".cache/loose"), b"x").unwrap();
         fs::write(home.join(".local/share/Trash/files/old/f"), b"x").unwrap();
         fs::write(home.join(".local/share/Trash/info/old.trashinfo"), b"x").unwrap();
@@ -585,7 +624,7 @@ mod tests {
         symlink(home.join("Documents"), home.join(".cache/link-to-docs")).unwrap();
         symlink(
             home.join("Documents"),
-            home.join(".cache/pip/x/nested-link"),
+            home.join(".cache/app/x/nested-link"),
         )
         .unwrap();
         (root.clone(), Host::new(root))
@@ -604,11 +643,15 @@ mod tests {
             entries: None,
         };
         let p = plan(&host, &action).unwrap();
-        assert_eq!(p.steps.len(), 4); // link-to-docs, loose, pip, thumbnails
+        // app, link-to-docs, loose, thumbnails; pip has its own action.
+        assert_eq!(p.steps.len(), 4);
         assert!(p.bytes >= 100_000);
         let out = apply(&host, &action).unwrap();
         assert!(out.ok(), "{:?}", out.results);
-        assert_eq!(fs::read_dir(home.join(".cache")).unwrap().count(), 0);
+        assert_eq!(
+            list_names(&host, Path::new("/var/home/tester/.cache")),
+            ["pip"]
+        );
         assert_eq!(
             fs::read(home.join("Documents/keep.txt")).unwrap(),
             b"precious"
@@ -628,7 +671,7 @@ mod tests {
         }
         let a = Action::ClearCache {
             user: me(),
-            entries: Some(vec!["pip".into(), "missing".into()]),
+            entries: Some(vec!["app".into(), "missing".into()]),
         };
         let p = plan(&host, &a).unwrap();
         assert_eq!(p.steps.len(), 1);

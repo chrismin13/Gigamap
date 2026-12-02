@@ -271,7 +271,17 @@ fn per_user(
 }
 
 fn folder_suggestions(users: &[User], folders: &[FolderUsage], out: &mut Vec<Suggestion>) {
-    let caches = per_user(users, folders, "caches", ".cache");
+    // Developer tools' caches in ~/.cache are their own suggestions.
+    let dev: Vec<&str> = crate::devcaches::dot_cache_entries().collect();
+    let not_dev = |f: &FolderUsage| {
+        f.loose_files
+            || !f
+                .path
+                .file_name()
+                .is_some_and(|n| dev.iter().any(|d| n == *d))
+    };
+    let caches: Vec<FolderUsage> = folders.iter().filter(|f| not_dev(f)).cloned().collect();
+    let caches = per_user(users, &caches, "caches", ".cache");
     out.push(Suggestion {
         kind: "user-caches".into(),
         title: "App caches".into(),

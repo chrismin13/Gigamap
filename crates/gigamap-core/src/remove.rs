@@ -18,6 +18,17 @@ use crate::mounts::Place;
 /// Delete `path` (a file, symlink or whole folder). It must be on the same
 /// disk and mount as the folder it is in. Missing is fine.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
+    remove_tree_with(path, false)
+}
+
+/// Like [`remove_tree`], but makes each folder writable before emptying it,
+/// for trees a tool marks read-only (Go's module cache). Only works on
+/// folders the caller owns.
+pub fn remove_read_only_tree(path: &Path) -> io::Result<()> {
+    remove_tree_with(path, true)
+}
+
+fn remove_tree_with(path: &Path, unlock: bool) -> io::Result<()> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err(io::Error::other(format!("can't delete {}", path.display())));
     };
@@ -26,7 +37,7 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
         r => r?,
     };
     let here = fd_place(&fd)?;
-    remove_at(&fd, &cstr(name)?, here, path)
+    remove_at(&fd, &cstr(name)?, here, path, unlock)
 }
 
 /// Delete everything inside `dir` that is on the same disk and mount as
@@ -34,7 +45,7 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
 pub fn remove_contents(dir: &Path) -> io::Result<()> {
     let fd = open_dir(CWD, dir, false)?;
     let here = fd_place(&fd)?;
-    clear(&fd, here, dir)
+    clear(&fd, here, dir, false)
 }
 
 fn cstr(name: &OsStr) -> io::Result<CString> {
@@ -54,7 +65,7 @@ fn fd_place(fd: impl AsFd) -> io::Result<Place> {
     Ok((st.stx_dev_major, st.stx_dev_minor, st.stx_mnt_id))
 }
 
-fn clear(fd: &OwnedFd, here: Place, shown: &Path) -> io::Result<()> {
+fn clear(fd: &OwnedFd, here: Place, shown: &Path, unlock: bool) -> io::Result<()> {
     // Read all names first; deleting while reading a folder can skip entries.
     let mut names = Vec::new();
     for e in rustix::fs::Dir::read_from(fd)? {
@@ -67,14 +78,20 @@ fn clear(fd: &OwnedFd, here: Place, shown: &Path) -> io::Result<()> {
     let mut first_err = None;
     for n in names {
         let p = shown.join(OsStr::from_bytes(n.as_bytes()));
-        if let Err(e) = remove_at(fd, &n, here, &p) {
+        if let Err(e) = remove_at(fd, &n, here, &p, unlock) {
             first_err.get_or_insert(e);
         }
     }
     first_err.map_or(Ok(()), Err)
 }
 
-fn remove_at(parent: &OwnedFd, name: &CStr, here: Place, shown: &Path) -> io::Result<()> {
+fn remove_at(
+    parent: &OwnedFd,
+    name: &CStr,
+    here: Place,
+    shown: &Path,
+    unlock: bool,
+) -> io::Result<()> {
     let st = match rustix::fs::statx(
         parent,
         name,
@@ -99,7 +116,12 @@ fn remove_at(parent: &OwnedFd, name: &CStr, here: Place, shown: &Path) -> io::Re
         if fd_place(&fd)? != here {
             return Err(elsewhere());
         }
-        clear(&fd, here, shown)?;
+        if unlock {
+            let mode = rustix::fs::fstat(&fd)?.st_mode & 0o7777;
+            rustix::fs::fchmod(&fd, Mode::from_raw_mode(mode | 0o700))
+                .map_err(|e| named(e.into()))?;
+        }
+        clear(&fd, here, shown, unlock)?;
         rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(|e| named(e.into()))
     } else {
         rustix::fs::unlinkat(parent, name, AtFlags::empty()).map_err(|e| named(e.into()))

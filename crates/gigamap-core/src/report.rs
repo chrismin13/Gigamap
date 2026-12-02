@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::btrfs::{self, BtrfsFs};
 use crate::categories::{CATEGORIES, Rules};
 use crate::containers::{self, ContainersReport};
+use crate::devcaches::{self, DevCachesReport};
 use crate::flatpak::{self, FlatpakReport};
 use crate::host::Host;
 use crate::mounts;
@@ -15,6 +16,7 @@ use crate::ostree::{self, Deployment, OsStorage};
 use crate::sample::{self, SampleOptions, SampleResult};
 use crate::scan::{self, ScanResult};
 use crate::snapshots::{self, SnapshotList};
+use crate::steam::{self, SteamReport};
 use crate::suggest::{self, Suggestion};
 use crate::users::{self, User};
 use crate::volumes::{self, Volume};
@@ -41,6 +43,12 @@ pub struct Report {
     pub users: Vec<User>,
     pub flatpak: Option<FlatpakReport>,
     pub containers: Option<ContainersReport>,
+    /// Steam libraries and games (detail inside the categories' totals).
+    #[serde(default)]
+    pub steam: Option<SteamReport>,
+    /// Developer tools' caches (detail inside the categories' totals).
+    #[serde(default)]
+    pub dev_caches: Option<DevCachesReport>,
     /// What could be freed, safest first.
     pub suggestions: Vec<Suggestion>,
     /// Whether we ran as root (affects how much the scan could see).
@@ -131,17 +139,29 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
                         )
                     },
                     || {
-                        let mut deps = deployments.clone()?;
-                        let storage = ostree::analyze(host, &mut deps);
-                        Some((deps, storage))
+                        rayon::join(
+                            || {
+                                let mut deps = deployments.clone()?;
+                                let storage = ostree::analyze(host, &mut deps);
+                                Some((deps, storage))
+                            },
+                            || {
+                                rayon::join(
+                                    || steam::analyze(host, &users),
+                                    || devcaches::analyze(host, &users),
+                                )
+                            },
+                        )
                     },
                 )
             })
         },
         || build_filesystems(host, opts, progress, &all_mounts, &rules, privileged),
     );
-    let (providers, os) = providers.unzip();
-    let (flatpak, containers) = providers.unzip();
+    let (core, more) = providers.unzip();
+    let (flatpak, containers) = core.unzip();
+    let (os, apps) = more.unzip();
+    let (steam, dev_caches) = apps.unzip();
     let os_storage = os.flatten().map(|(deps, storage)| {
         deployments = Some(deps);
         storage
@@ -160,8 +180,10 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
     };
     if let (Some(d), Some(s)) = (&deployments, &os_storage) {
         suggestions.extend(ostree::suggestions(d, s));
-        suggest::tidy(&mut suggestions);
     }
+    suggestions.extend(steam.iter().flat_map(steam::suggestions));
+    suggestions.extend(dev_caches.iter().flat_map(devcaches::suggestions));
+    suggest::tidy(&mut suggestions);
     // Not through `tidy`: without --root snapshot sizes are unknown (0).
     if opts.scan {
         suggestions.extend(snapshots::suggestion(&filesystems));
@@ -184,6 +206,8 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
         users,
         flatpak,
         containers,
+        steam,
+        dev_caches,
         suggestions,
         privileged,
     })
