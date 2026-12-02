@@ -25,6 +25,7 @@ use crate::du;
 use crate::flatpak::{self, RefKind};
 use crate::host::Host;
 use crate::mounts;
+use crate::ostree;
 use crate::remove;
 use crate::suggest::Risk;
 use crate::trash;
@@ -81,6 +82,11 @@ pub enum Action {
         owner: String,
         image_ids: Vec<String>,
     },
+    /// Remove older system versions (`rpm-ostree cleanup -r`). Pinned ones
+    /// named here (by deployment id) are unpinned first, so they go too.
+    RemovePreviousVersions { unpin: Vec<String> },
+    /// Empty rpm-ostree's package list cache (`rpm-ostree cleanup -m`).
+    ClearUpdateCache,
 }
 
 /// Who has to run an action.
@@ -97,7 +103,9 @@ impl Action {
             Action::ClearCache { user, .. }
             | Action::EmptyTrash { user }
             | Action::RemoveAppData { user, .. } => Runner::User(user.clone()),
-            Action::VacuumJournal { .. } => Runner::Root,
+            Action::VacuumJournal { .. }
+            | Action::RemovePreviousVersions { .. }
+            | Action::ClearUpdateCache => Runner::Root,
             Action::FlatpakRemoveRuntimes { installation, .. } => match installation {
                 Scope::System => Runner::Root,
                 Scope::User(u) => Runner::User(u.clone()),
@@ -387,6 +395,63 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
                 format!("Remove unused container images ({owner}'s)"),
                 Risk::Caution,
             )
+        }
+        Action::RemovePreviousVersions { unpin } => {
+            let mut deps =
+                ostree::deployments().context("no system versions found (needs rpm-ostree)")?;
+            let (targets, argvs) = ostree::removal_steps(&deps, unpin)?;
+            let storage = ostree::analyze(host, &mut deps);
+            let mut each = 0;
+            for &i in &targets {
+                let d = &deps[i];
+                let bytes = d.size.as_ref().map_or(0, |s| s.exclusive_bytes);
+                each += bytes;
+                items.push(PlanItem {
+                    label: format!(
+                        "system version {}{}",
+                        d.name(),
+                        if d.pinned { " (unpinned first)" } else { "" }
+                    ),
+                    bytes,
+                });
+            }
+            let (main, boot) = storage.frees(&targets);
+            if main > each {
+                items.push(PlanItem {
+                    label: "files only these versions share".into(),
+                    bytes: main - each,
+                });
+            }
+            if boot > 0 {
+                items.push(PlanItem {
+                    label: "their start-up files on /boot".into(),
+                    bytes: boot,
+                });
+            }
+            steps.extend(argvs.into_iter().map(Step::Run));
+            (
+                "Remove previous system versions (no way back until the next update)".into(),
+                Risk::Caution,
+            )
+        }
+        Action::ClearUpdateCache => {
+            if ostree::deployments().is_none() {
+                bail!("rpm-ostree isn't available");
+            }
+            let dir = Path::new(ostree::UPDATE_CACHE);
+            let bytes = size(host, dir);
+            if bytes > 0 {
+                items.push(PlanItem {
+                    label: dir.display().to_string(),
+                    bytes,
+                });
+                steps.push(Step::Run(vec![
+                    "rpm-ostree".into(),
+                    "cleanup".into(),
+                    "-m".into(),
+                ]));
+            }
+            ("Clear saved package lists".into(), Risk::Safe)
         }
     };
     // An action either deletes or moves to the trash, never a mix.

@@ -14,6 +14,7 @@ Verify without touching real data: read-only runs on this machine, `tests/btrfs-
 - No test VM. Anything that changes the real system is first run by the owner (👤).
 - Low-space alert defaults: warn when free (space normal users can write) < clamp(10% of size, 10 GiB, 50 GiB); again when free halves; at most once a day per filesystem; watch the filesystems behind /var and /home (skip the read-only root); go quiet below 1 GiB free (GNOME's own warning: <5% and <1 GiB; KDE's: <5% and <200 MiB, both checked every minute).
 - Trash: always `~/.local/share/Trash` (not `$XDG_DATA_HOME`, which Flatpak points into the sandbox). Items on another filesystem go to its `.Trash/$uid` or `.Trash-$uid`; if neither works nothing is moved (no copying). `directorysizes` isn't written (optional cache, file managers rebuild it).
+- System versions: unpinning is part of "remove older versions" (unpin, then `rpm-ostree cleanup -r`) so the preview lists exactly what goes. Clearing rpm-ostree's package lists (`cleanup -m`) is "safe" (re-downloaded); removing versions is "review".
 
 ## M0 Done
 - [x] Report: categories that add up to disk usage, health findings, suggestions, `--json`
@@ -33,9 +34,10 @@ Local checks must stay fast (seconds): fmt, clippy, unit tests. Everything slow 
 Every item: a provider in `gigamap-core`, shown in `report`/`inspect`, actions in `cleanup`, plain wording.
 
 Operating system
-- [ ] Size of each system version: walk ostree commits (GVariant objects in `/sysroot/ostree/repo`) to find objects only one version uses. ✔ A scratch ostree repo with two commits sharing files gives the exact expected sizes; read-only on this machine once an update leaves a previous version.
-- [ ] Actions: remove previous version (`rpm-ostree cleanup -r`), clear update cache (`cleanup -m`), unpin. "Review" risk, with clear wording about losing the way back. 👤 First real run by the owner.
-- [ ] `/boot` filling up: warn above 80% with a plain explanation.
+- [x] Size of each system version: walk ostree commits (GVariant objects in `/sysroot/ostree/repo`) to find objects only one version uses. ✔ A scratch ostree repo with two commits sharing files gives the exact expected sizes; read-only on this machine once an update leaves a previous version.
+- [ ] Actions: remove previous version (`rpm-ostree cleanup -r`), clear update cache (`cleanup -m`), unpin. "Review" risk, with clear wording about losing the way back. Built (`clean os-previous`, `os-pinned`, `os-update-cache`); previews checked. 👤 First real run by the owner.
+- [x] `/boot` filling up: warn above 80% with a plain explanation.
+- [ ] Action: remove a leftover `rpmostree/live-apply` ref (rpm-ostree never drops it if the running version wasn't live-changed; 10 GB here). Needs `/sysroot` writable in a private mount namespace, then `rpm-ostree cleanup -b`. 👤 First real run by the owner.
 
 Snapshots
 - [ ] List snapshots from snapper, Timeshift and btrfs-assistant with name, date and "frees if deleted" (from sampling). ✔ Fixture with a snapper-style layout.

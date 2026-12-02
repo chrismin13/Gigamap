@@ -8,7 +8,7 @@ use gigamap_core::categories::CATEGORIES;
 use gigamap_core::cleanup::{self, Plan, Runner, Step};
 use gigamap_core::containers::ContainerKind;
 use gigamap_core::host::Host;
-use gigamap_core::report::{self, FsReport, Report, ReportOptions, Severity, human};
+use gigamap_core::report::{self, Finding, FsReport, Report, ReportOptions, Severity, human};
 use gigamap_core::sample::SampleOptions;
 use gigamap_core::suggest::{Risk, Suggestion};
 use gigamap_core::worker::{self, Launcher, Worker};
@@ -191,7 +191,12 @@ fn print_report(r: &Report) {
     }
 
     if let Some(deps) = &r.deployments {
-        println!("System versions");
+        let sized = deps.iter().any(|d| d.size.is_some());
+        if sized {
+            println!("System versions{:>53}", "if removed, frees");
+        } else {
+            println!("System versions");
+        }
         for d in deps {
             let mut tags = Vec::new();
             if d.booted {
@@ -206,12 +211,19 @@ fn print_report(r: &Report) {
             if !d.booted && !d.staged {
                 tags.push("previous version, kept so you can go back");
             }
+            let frees = match &d.size {
+                Some(s) if !d.booted => human(s.exclusive_bytes),
+                Some(_) => "(running)".into(),
+                None => String::new(),
+            };
             println!(
-                "  {} {}  [{}]",
+                "  {} {:<20} {:<10}  {:>34}",
                 if d.booted { "●" } else { "○" },
-                d.version.as_deref().unwrap_or(&d.id),
-                tags.join(", ")
+                d.name(),
+                d.timestamp.map(date).unwrap_or_default(),
+                frees
             );
+            println!("      {}", tags.join(", "));
             if let Some(img) = &d.image {
                 println!("      {img}");
             }
@@ -221,6 +233,15 @@ fn print_report(r: &Report) {
                     d.layered_packages.len()
                 );
             }
+        }
+        if deps.len() == 1 {
+            note("Only one version is installed: there's no previous version to go back to yet.");
+        }
+        if sized {
+            note(
+                "Versions share every file that didn't change between them, so removing one \
+                 frees only what it doesn't share. Details: `gigamap inspect os`.",
+            );
         }
         println!();
     }
@@ -237,6 +258,12 @@ fn print_report(r: &Report) {
                 bar(v.used, v.size)
             );
         }
+        println!();
+    }
+
+    if !r.findings.is_empty() {
+        println!("Worth knowing about your system");
+        print_findings(&r.findings, "  ");
         println!();
     }
 
@@ -359,18 +386,37 @@ fn print_fs(f: &FsReport) {
 
     if !f.findings.is_empty() {
         println!("  Worth knowing");
-        for x in &f.findings {
-            let icon = match x.severity {
-                Severity::Warning => "⚠",
-                Severity::Info => "ℹ",
-            };
-            println!("    {icon} {}", x.title);
-            for line in wrap(&x.detail, 72) {
-                println!("      {line}");
-            }
-        }
+        print_findings(&f.findings, "    ");
         println!();
     }
+}
+
+fn print_findings(findings: &[Finding], indent: &str) {
+    for x in findings {
+        let icon = match x.severity {
+            Severity::Warning => "⚠",
+            Severity::Info => "ℹ",
+        };
+        println!("{indent}{icon} {}", x.title);
+        for line in wrap(&x.detail, 72) {
+            println!("{indent}  {line}");
+        }
+    }
+}
+
+/// `YYYY-MM-DD` (UTC) of a Unix timestamp.
+fn date(ts: i64) -> String {
+    // Howard Hinnant's days-to-civil algorithm.
+    let z = ts.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// An indented, wrapped explanation line.
@@ -491,6 +537,7 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
         "caches" => "user-caches",
         "trash" => "empty-trash",
         "logs" => "journal-",
+        "os" => "os-",
         _ => "\0",
     };
     let related: Vec<Suggestion> = r
@@ -637,29 +684,136 @@ fn print_containers(r: &Report) {
 }
 
 fn print_os(r: &Report) {
-    let Some(deps) = &r.deployments else { return };
+    use gigamap_core::ostree::{REPO, UPDATE_CACHE};
+    let Some(deps) = &r.deployments else {
+        println!("  This isn't an rpm-ostree system, so there are no system versions to show.");
+        println!();
+        return;
+    };
+    println!(
+        "  System versions (each is a complete copy of the system; unchanged files are shared)"
+    );
     for d in deps {
+        let mut tags = Vec::new();
+        if d.booted {
+            tags.push("running now".to_string());
+        }
+        if d.staged {
+            tags.push("update ready, applies when you restart".into());
+        }
+        if d.pinned {
+            tags.push("kept permanently (pinned)".into());
+        }
+        if !d.booted && !d.staged {
+            tags.push("previous version, kept so you can go back".into());
+        }
+        if let Some(t) = d.timestamp {
+            tags.push(format!("built {}", date(t)));
+        }
         println!(
-            "  {} {}{}{}",
+            "  {} {}  ({})",
             if d.booted { "●" } else { "○" },
-            d.version.as_deref().unwrap_or(&d.id),
-            if d.pinned { "  (kept permanently)" } else { "" },
-            if d.staged {
-                "  (update ready, applies on restart)"
-            } else {
-                ""
-            },
+            d.name(),
+            tags.join(", ")
         );
         if let Some(img) = &d.image {
-            println!("      {img}");
+            println!("      image: {img}");
+        }
+        println!(
+            "      index {}, commit {}{}",
+            d.index,
+            short(&d.checksum, 16),
+            d.base_checksum
+                .as_deref()
+                .map(|b| format!(", image commit {}", short(b, 16)))
+                .unwrap_or_default()
+        );
+        if let Some(s) = &d.size {
+            println!(
+                "      uses {}; {} of that only this version uses{}",
+                human(s.bytes),
+                human(s.exclusive_bytes),
+                if d.booted {
+                    ""
+                } else {
+                    " (removing it frees this)"
+                }
+            );
+            println!(
+                "      including {} for its own settings copy (/etc) and file index",
+                human(s.local_bytes)
+            );
+            match s.boot_bytes {
+                Some(b) if s.boot_shared => println!(
+                    "      start-up files on /boot: {} (shared with another version)",
+                    human(b)
+                ),
+                Some(b) => println!("      start-up files on /boot: {}", human(b)),
+                None => {}
+            }
         }
         if !d.layered_packages.is_empty() {
-            println!("      Packages you added on top (layered):");
+            println!(
+                "      {} packages you added on top (layered):",
+                d.layered_packages.len()
+            );
             for line in wrap(&d.layered_packages.join(" "), 66) {
-                println!("      {line}");
+                println!("        {line}");
             }
         }
     }
+    println!();
+    if deps.len() == 1 {
+        note(
+            "Only one version is installed: there's no previous version to go back to yet. \
+             After the next update, the current one is kept as the way back.",
+        );
+        println!();
+    }
+    let Some(s) = &r.os_storage else { return };
+    match &s.error {
+        Some(e) => println!("  Sizes unavailable: {e}"),
+        None => {
+            let only: u64 = deps
+                .iter()
+                .filter_map(|d| d.size.as_ref())
+                .map(|z| z.exclusive_bytes - z.local_bytes)
+                .sum();
+            println!("  Stored system files: {} ({REPO})", human(s.repo_bytes));
+            println!("    {:>10}  used by just one version", human(only));
+            println!(
+                "    {:>10}  shared (by several versions, or a version and something below)",
+                human(s.repo_bytes.saturating_sub(only + s.other_bytes))
+            );
+            println!(
+                "    {:>10}  used by no installed version:",
+                human(s.other_bytes)
+            );
+            let mut listed = 0;
+            for h in s.holders.iter().filter(|h| h.exclusive_bytes > 0) {
+                listed += h.exclusive_bytes;
+                println!("      {:>10}  {}", human(h.exclusive_bytes), h.reference);
+                for line in wrap(&h.what, 60) {
+                    println!("                  {line}");
+                }
+            }
+            listed += s.unused_bytes;
+            println!(
+                "      {:>10}  not used by anything; goes at the next update or cleanup",
+                human(s.unused_bytes)
+            );
+            if s.other_bytes > listed {
+                println!(
+                    "      {:>10}  shared by the above",
+                    human(s.other_bytes - listed)
+                );
+            }
+        }
+    }
+    println!(
+        "  Saved package lists: {} ({UPDATE_CACHE})",
+        human(s.update_cache_bytes)
+    );
     println!();
 }
 

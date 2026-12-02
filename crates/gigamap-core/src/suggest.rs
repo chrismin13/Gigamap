@@ -48,9 +48,14 @@ pub fn suggestions(
     flatpak_suggestions(flatpak, &mut out);
     container_suggestions(containers, &mut out);
     folder_suggestions(users, folders, &mut out);
+    tidy(&mut out);
+    out
+}
+
+/// Drop suggestions too small to matter and order them safest, then largest, first.
+pub fn tidy(out: &mut Vec<Suggestion>) {
     out.retain(|s| s.bytes >= MIB && !s.actions.is_empty());
     out.sort_by(|a, b| a.risk.cmp(&b.risk).then(b.bytes.cmp(&a.bytes)));
-    out
 }
 
 fn scope_of(i: &Installation) -> Scope {

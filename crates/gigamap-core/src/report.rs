@@ -11,7 +11,7 @@ use crate::containers::{self, ContainersReport};
 use crate::flatpak::{self, FlatpakReport};
 use crate::host::Host;
 use crate::mounts;
-use crate::ostree::{self, Deployment};
+use crate::ostree::{self, Deployment, OsStorage};
 use crate::sample::{self, SampleOptions, SampleResult};
 use crate::scan::{self, ScanResult};
 use crate::suggest::{self, Suggestion};
@@ -33,6 +33,10 @@ pub struct Report {
     pub filesystems: Vec<FsReport>,
     pub other_volumes: Vec<Volume>,
     pub deployments: Option<Vec<Deployment>>,
+    /// The store system versions share, and what's in it besides them.
+    pub os_storage: Option<OsStorage>,
+    /// Findings about the system as a whole (not one filesystem).
+    pub findings: Vec<Finding>,
     pub users: Vec<User>,
     pub flatpak: Option<FlatpakReport>,
     pub containers: Option<ContainersReport>,
@@ -110,21 +114,37 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
     let privileged = rustix::process::geteuid().is_root();
     let users = users::users(host);
 
+    let mut deployments = ostree::deployments();
+
     // Providers measure their own folders; run them alongside the main scan.
     let (providers, filesystems) = rayon::join(
         || {
             opts.scan.then(|| {
                 rayon::join(
-                    || flatpak::analyze(host, &users),
-                    || containers::analyze(host, &users),
+                    || {
+                        rayon::join(
+                            || flatpak::analyze(host, &users),
+                            || containers::analyze(host, &users),
+                        )
+                    },
+                    || {
+                        let mut deps = deployments.clone()?;
+                        let storage = ostree::analyze(host, &mut deps);
+                        Some((deps, storage))
+                    },
                 )
             })
         },
         || build_filesystems(host, opts, progress, &all_mounts, &rules, privileged),
     );
+    let (providers, os) = providers.unzip();
     let (flatpak, containers) = providers.unzip();
+    let os_storage = os.flatten().map(|(deps, storage)| {
+        deployments = Some(deps);
+        storage
+    });
 
-    let suggestions = match (&flatpak, &containers) {
+    let mut suggestions = match (&flatpak, &containers) {
         (Some(f), Some(c)) => {
             let folders: Vec<_> = filesystems
                 .iter()
@@ -135,11 +155,24 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
         }
         _ => Vec::new(),
     };
+    if let (Some(d), Some(s)) = (&deployments, &os_storage) {
+        suggestions.extend(ostree::suggestions(d, s));
+        suggest::tidy(&mut suggestions);
+    }
+
+    let other_volumes = volumes::other_volumes(host, &all_mounts);
+    let mut findings: Vec<Finding> = other_volumes
+        .iter()
+        .filter_map(|v| ostree::boot_finding(v, deployments.as_deref(), os_storage.as_ref()))
+        .collect();
+    findings.extend(os_storage.iter().flat_map(ostree::findings));
 
     Ok(Report {
         filesystems,
-        other_volumes: volumes::other_volumes(host, &all_mounts),
-        deployments: ostree::deployments(),
+        other_volumes,
+        deployments,
+        os_storage,
+        findings,
         users,
         flatpak,
         containers,

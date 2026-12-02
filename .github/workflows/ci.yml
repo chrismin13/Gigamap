@@ -28,11 +28,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: sudo apt-get update && sudo apt-get install -y btrfs-progs btrfs-compsize
+      - run: sudo apt-get update && sudo apt-get install -y btrfs-progs btrfs-compsize ostree
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release
       # Slow tests (#[ignore]) need a btrfs mount; the runner's own disk is ext4.
+      # System version tests build scratch repos with `ostree` (skipped without it).
       - name: All tests, including slow ones, against the fixture
         run: |
           sudo tests/btrfs-fixture.sh up "$RUNNER_TEMP/fixture"
