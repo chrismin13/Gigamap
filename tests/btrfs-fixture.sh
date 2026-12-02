@@ -254,6 +254,134 @@ ls3 = by_kind(c3, "low-space")
 assert ls3 and not ls3[0]["due"] and "desktop" in (ls3[0]["quiet_because"] or ""), f"should stay quiet below 1 GiB: {c3}"
 print("ok   alerts: low-space, growth, once-a-day, and quiet below 1 GiB on nearly-full fixture")
 EOF
+
+    # Disk health: fill the fixture past 90% so all space is allocated into
+    # data chunks, verify the >90% warning, then delete 7 of every 8 fill files
+    # so chunks stay ~12% full (not empty, so btrfs won't auto-reclaim them).
+    # Then test balance progress + cancel via the worker, and a full balance.
+    btrfs filesystem sync "$dir/home"
+    mkdir -p "$dir/home/fill"
+    head -c 8M /dev/urandom >"$dir/seed.bin"
+    local i=0 pct=0
+    while ((i < 350)); do
+        i=$((i + 1))
+        if ! cp --reflink=never "$dir/seed.bin" "$dir/home/fill/f$i.bin" 2>/dev/null; then
+            rm -f "$dir/home/fill/f$i.bin"
+            break
+        fi
+        pct=$(df --output=pcent "$dir/home" | tail -n1 | tr -dc '0-9')
+        ((pct >= 93)) && break
+    done
+    rm -f "$dir/seed.bin"
+    btrfs filesystem sync "$dir/home"
+    "$bin" report --no-scan --json >"$dir/full.json"
+    python3 -I - "$dir/full.json" <<'EOF' || failed=1
+import json, sys
+r = json.load(open(sys.argv[1]))
+fs = next(f for f in r["filesystems"] if f["fs"]["label"] == "gigamap-fixture")
+warns = [x for x in fs["findings"] if x["severity"] == "warning" and "full" in x["title"]]
+if warns:
+    print("ok   >90% full warning:", warns[0]["title"])
+else:
+    print("FAIL expected >90% full warning; findings:", fs["findings"])
+    sys.exit(1)
+EOF
+
+    local j
+    for ((j = 1; j <= i; j++)); do
+        if ((j % 8 != 0)); then
+            rm -f "$dir/home/fill/f$j.bin"
+        fi
+    done
+    btrfs filesystem sync "$dir/home"
+    sleep 1
+    "$bin" report --no-scan --json >"$dir/fragmented.json"
+    python3 -I - "$dir/fragmented.json" "$bin" "$fs" <<'EOF' || failed=1
+import json, subprocess, sys
+MIB = 1 << 20
+r = json.load(open(sys.argv[1]))
+bin_path, fs_uuid = sys.argv[2], sys.argv[3]
+fs = next(f for f in r["filesystems"] if f["fs"]["uuid"] == fs_uuid)
+unalloc_before = fs["unallocated"]
+has_bal_sugg = any(s["kind"] == "balance" for s in r["suggestions"])
+has_unalloc_finding = any(
+    "reserved" in x["title"] or 'could report "full"' in x["title"]
+    for x in fs["findings"]
+)
+print(f"     before balance: unallocated={unalloc_before / MIB:.1f} MiB, "
+      f"balance_suggested={has_bal_sugg}, finding={has_unalloc_finding}")
+if not (has_bal_sugg and has_unalloc_finding):
+    print("FAIL expected balance suggestion and low-unallocated finding")
+    sys.exit(1)
+print("ok   low-unallocated finding and balance suggestion present")
+
+def run_worker_balance(cancel_immediately):
+    p = subprocess.Popen(
+        [bin_path, "worker"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    ready = json.loads(p.stdout.readline())
+    assert ready["type"] == "ready" and ready["root"], ready
+    p.stdin.write(json.dumps({"type": "plan", "action": {"action": "balance", "fs": fs_uuid}}) + "\n")
+    p.stdin.flush()
+    plan_msg = json.loads(p.stdout.readline())
+    assert plan_msg["type"] == "plan", plan_msg
+    assert len(plan_msg["plan"]["steps"]) == 4, plan_msg["plan"]["steps"]
+
+    p.stdin.write(json.dumps({"type": "apply", "action": {"action": "balance", "fs": fs_uuid}}) + "\n")
+    p.stdin.flush()
+    progress = []
+    cancelled_sent = False
+    outcome = None
+    for line in p.stdout:
+        msg = json.loads(line)
+        if msg["type"] == "balance":
+            progress.append(msg["progress"])
+            if cancel_immediately and not cancelled_sent:
+                cancelled_sent = True
+                p.stdin.write(json.dumps({"type": "cancel"}) + "\n")
+                p.stdin.flush()
+        elif msg["type"] == "applied":
+            outcome = msg["outcome"]
+            break
+        else:
+            raise AssertionError(f"unexpected worker message: {msg}")
+    p.stdin.close()
+    assert p.wait() == 0
+    return progress, outcome
+
+prog_c, out_c = run_worker_balance(cancel_immediately=True)
+cancelled_steps = [r for r in out_c["results"] if not r["ok"] and "cancel" in (r["message"] or "")]
+if prog_c and cancelled_steps:
+    print(f"ok   balance cancelled cleanly via worker ({len(cancelled_steps)} of 4 steps cancelled/skipped)")
+else:
+    print("FAIL balance cancel:", len(prog_c), out_c["results"])
+    sys.exit(1)
+
+prog, out = run_worker_balance(cancel_immediately=False)
+if not prog or not all(r["ok"] for r in out["results"]):
+    print("FAIL full balance:", len(prog), out["results"])
+    sys.exit(1)
+print(f"ok   full filtered balance ran all 4 steps ({len(prog)} progress updates)")
+EOF
+
+    btrfs filesystem sync "$dir/home"
+    "$bin" report --no-scan --json >"$dir/balanced.json"
+    python3 -I - "$dir/fragmented.json" "$dir/balanced.json" "$fs" <<'EOF' || failed=1
+import json, sys
+MIB = 1 << 20
+before = next(f for f in json.load(open(sys.argv[1]))["filesystems"] if f["fs"]["uuid"] == sys.argv[3])["unallocated"]
+after = next(f for f in json.load(open(sys.argv[2]))["filesystems"] if f["fs"]["uuid"] == sys.argv[3])["unallocated"]
+gain = after - before
+print(f"     unallocated: {before / MIB:.1f} MiB -> {after / MIB:.1f} MiB (+{gain / MIB:.1f} MiB)")
+if gain > 500 * MIB:
+    print("ok   unallocated space went up after balance")
+else:
+    print("FAIL unallocated space did not increase enough")
+    sys.exit(1)
+EOF
     return "$failed"
 }
 

@@ -14,6 +14,7 @@ use crate::coredumps::{self, CoreDumpReport};
 use crate::devcaches::{self, DevCachesReport};
 use crate::docker;
 use crate::flatpak::{self, FlatpakReport};
+use crate::health;
 use crate::host::Host;
 use crate::mounts;
 use crate::ostree::{self, Deployment, OsStorage};
@@ -25,8 +26,6 @@ use crate::suggest::{self, Suggestion};
 use crate::users::{self, User};
 use crate::vms::{self, VmReport};
 use crate::volumes::{self, Volume};
-
-const GIB: u64 = 1 << 30;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReportOptions {
@@ -168,7 +167,7 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
     let mut deployments = ostree::deployments();
 
     // Providers measure their own folders; run them alongside the main scan.
-    let (providers, filesystems) = rayon::join(
+    let (providers, mut filesystems) = rayon::join(
         || {
             opts.scan.then(|| {
                 let (((f, c), os), ((st, dc), (d, (v, cd)))) = rayon::join(
@@ -275,6 +274,13 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
         suggestions.extend(snapshots::suggestion(&filesystems));
         suggestions.sort_by(|a, b| a.risk.cmp(&b.risk).then(b.bytes.cmp(&a.bytes)));
     }
+    // Disk health comes first; the balance frees nothing, so not through `tidy`.
+    for f in &mut filesystems {
+        let mut health = health::findings(f, &suggestions);
+        health.append(&mut f.findings);
+        f.findings = health;
+    }
+    suggestions.extend(health::balance_suggestion(&filesystems));
 
     let walked: Vec<(u32, u32)> = filesystems.iter().map(|f| f.fs.dev).collect();
     let other_volumes = volumes::other_volumes(host, &all_mounts, &walked);
@@ -441,43 +447,7 @@ fn breakdown(fs: &BtrfsFs, scan: ScanResult, sampled: Option<&SampleResult>) -> 
 /// "full" with free space left, a note when all space is set aside for file
 /// contents. Background alerts use the warning too.
 pub fn allocation_finding(fs: &BtrfsFs) -> Option<Finding> {
-    let unalloc = fs.unallocated();
-    let meta_fill = fs.metadata.fill();
-    let slack = fs.data.total.saturating_sub(fs.data.used);
-
-    if unalloc < GIB {
-        if meta_fill > 0.75 {
-            Some(Finding {
-                severity: Severity::Warning,
-                title: "Your disk could report \"full\" while it still has free space".into(),
-                detail: format!(
-                    "Btrfs keeps two kinds of space: one for your files' contents, and a smaller \
-                     one for the records that keep track of them (metadata). The records area \
-                     is {:.0}% full and can't grow, because all remaining space is already set \
-                     aside for file contents. If it fills up, saving files fails with \"No \
-                     space left on device\" even though {} looks free. The fix is a quick \
-                     \"balance\", which hands set-aside but empty space back. It doesn't touch \
-                     your files: sudo btrfs balance start -dusage=10 /var",
-                    meta_fill * 100.0,
-                    human(slack)
-                ),
-            })
-        } else {
-            Some(Finding {
-                severity: Severity::Info,
-                title: "All free space is set aside for file contents".into(),
-                detail: format!(
-                    "Btrfs has set aside all of your disk for file contents. The {} free is \
-                     fine for saving files, but there's no room left for the records that \
-                     track them (metadata) to grow. Nothing to worry about yet; Gigamap will \
-                     warn you if those records start filling up.",
-                    human(slack)
-                ),
-            })
-        }
-    } else {
-        None
-    }
+    health::allocation_finding(fs)
 }
 
 fn findings(
@@ -486,7 +456,7 @@ fn findings(
     sampled: Option<&SampleResult>,
     privileged: bool,
 ) -> Vec<Finding> {
-    let mut out: Vec<Finding> = allocation_finding(fs).into_iter().collect();
+    let mut out = Vec::new();
 
     if let Some(s) = sampled {
         let hidden: Vec<_> = s

@@ -17,13 +17,14 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::balance;
 use crate::cleanup::{self, Action, Outcome, Plan, Runner};
 use crate::du::{self, Listing};
 use crate::files::{self, FilesOptions, FilesResult};
@@ -33,7 +34,7 @@ use crate::sample::SampleOptions;
 use crate::sandbox;
 
 /// Bump when requests or responses change incompatibly.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -54,8 +55,9 @@ pub enum Request {
     /// One folder's contents with sizes (host path). Read-only: only
     /// names, sizes and dates come back.
     ListFolder { path: PathBuf },
-    /// Stop the report, file search or folder listing that's running: the
-    /// worker exits at once. Ignored while idle or changing things.
+    /// Stop what's running: for a report, file search or folder listing, the
+    /// worker exits at once; for a running balance, it cancels safely after
+    /// the current chunk and replies with `Applied`. Ignored otherwise.
     Cancel,
 }
 
@@ -87,6 +89,10 @@ pub enum Response {
     Folder {
         listing: Box<Listing>,
     },
+    /// Sent while a balance runs, before its `Applied` reply.
+    Balance {
+        progress: balance::Progress,
+    },
     Error {
         message: String,
     },
@@ -96,6 +102,7 @@ pub enum Response {
 const IDLE: u8 = 0;
 const CANCELLABLE: u8 = 1;
 const CHANGING: u8 = 2;
+const BALANCING: u8 = 3;
 
 /// Whether this worker may apply `action`. A root worker only applies
 /// system-wide actions: users' files are changed as that user, never as
@@ -124,9 +131,11 @@ pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> Result<()
     // Requests are read on their own thread so a cancel can arrive while
     // one runs.
     let state = AtomicU8::new(IDLE);
+    let balance_cancel = AtomicBool::new(false);
     let (tx, rx) = mpsc::channel::<Result<Request, String>>();
     std::thread::scope(|s| -> Result<()> {
         let state = &state;
+        let balance_cancel = &balance_cancel;
         s.spawn(move || {
             for line in input.lines() {
                 let Ok(line) = line else { break };
@@ -135,16 +144,26 @@ pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> Result<()
                 }
                 let req = serde_json::from_str::<Request>(&line).map_err(|e| e.to_string());
                 if let Ok(Request::Cancel) = req {
-                    if state.load(Relaxed) == CANCELLABLE {
-                        // Nothing is changed by these requests, so stopping
-                        // mid-way is safe; the client sees the worker exit.
-                        std::process::exit(0);
+                    match state.load(Ordering::Acquire) {
+                        CANCELLABLE => {
+                            // Nothing is changed by these requests, so stopping
+                            // mid-way is safe; the client sees the worker exit.
+                            std::process::exit(0);
+                        }
+                        BALANCING => {
+                            balance_cancel.store(true, Ordering::Release);
+                        }
+                        _ => {}
                     }
                     continue;
                 }
                 if tx.send(req).is_err() {
                     break;
                 }
+            }
+            // Input closed (the app went away): stop a running balance cleanly.
+            if state.load(Ordering::Acquire) == BALANCING {
+                balance_cancel.store(true, Ordering::Release);
             }
         });
         for req in rx {
@@ -157,10 +176,19 @@ pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> Result<()
                     continue;
                 }
             };
-            let changing = matches!(req, Request::Apply { .. });
-            state.store(if changing { CHANGING } else { CANCELLABLE }, Relaxed);
-            let r = handle(req, as_root, &send);
-            state.store(IDLE, Relaxed);
+            let next_state = match &req {
+                Request::Apply {
+                    action: Action::Balance { .. },
+                } => {
+                    balance_cancel.store(false, Ordering::Release);
+                    BALANCING
+                }
+                Request::Apply { .. } => CHANGING,
+                _ => CANCELLABLE,
+            };
+            state.store(next_state, Ordering::Release);
+            let r = handle(req, as_root, balance_cancel, &send);
+            state.store(IDLE, Ordering::Release);
             r?;
         }
         Ok(())
@@ -170,6 +198,7 @@ pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> Result<()
 fn handle(
     req: Request,
     as_root: bool,
+    balance_cancel: &AtomicBool,
     send: &(impl Fn(&Response) -> io::Result<()> + Sync),
 ) -> io::Result<()> {
     let error = |e: anyhow::Error| Response::Error {
@@ -181,6 +210,30 @@ fn handle(
             Ok(plan) => Response::Plan { plan },
             Err(e) => error(e),
         },
+        Request::Apply {
+            action: action @ Action::Balance { .. },
+        } => {
+            let result = if may_apply(&action, as_root) {
+                balance::apply(
+                    &Host::default(),
+                    &action,
+                    |p| {
+                        let _ = send(&Response::Balance {
+                            progress: p.clone(),
+                        });
+                    },
+                    balance_cancel,
+                )
+            } else {
+                Err(anyhow::anyhow!(
+                    "the worker only applies system-wide actions; run this one as the user"
+                ))
+            };
+            match result {
+                Ok(outcome) => Response::Applied { outcome },
+                Err(e) => error(e),
+            }
+        }
         Request::Apply { action } => {
             let result = if may_apply(&action, as_root) {
                 cleanup::apply(&Host::default(), &action)
@@ -423,13 +476,33 @@ impl Worker {
     }
 
     pub fn apply(&mut self, action: &Action) -> Result<Outcome> {
+        self.apply_with_progress(action, |_| true)
+    }
+
+    /// Apply an action, calling `on_progress` while a balance runs. When it
+    /// returns `false` the balance is cancelled (after the chunk being
+    /// moved); the outcome says which steps didn't run.
+    pub fn apply_with_progress(
+        &mut self,
+        action: &Action,
+        mut on_progress: impl FnMut(&balance::Progress) -> bool,
+    ) -> Result<Outcome> {
         self.send(&Request::Apply {
             action: action.clone(),
         })?;
-        match self.recv()? {
-            Response::Applied { outcome } => Ok(outcome),
-            Response::Error { message } => bail!("worker: {message}"),
-            other => bail!("unexpected reply from worker: {other:?}"),
+        let mut cancelled = false;
+        loop {
+            match self.recv()? {
+                Response::Balance { progress } => {
+                    if !on_progress(&progress) && !cancelled {
+                        cancelled = true;
+                        self.send(&Request::Cancel)?;
+                    }
+                }
+                Response::Applied { outcome } => return Ok(outcome),
+                Response::Error { message } => bail!("worker: {message}"),
+                other => bail!("unexpected reply from worker: {other:?}"),
+            }
         }
     }
 }
@@ -497,6 +570,35 @@ mod tests {
                 "{message}"
             ),
             other => panic!("expected refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn idle_cancel_is_ignored_and_balance_errors_cleanly() {
+        let input = [
+            serde_json::to_string(&Request::Cancel).unwrap(),
+            serde_json::to_string(&Request::Apply {
+                action: Action::Balance {
+                    fs: "00000000-0000-0000-0000-000000000000".into(),
+                },
+            })
+            .unwrap(),
+        ]
+        .join("\n")
+            + "\n";
+        let mut out = Vec::new();
+        serve(input.as_bytes(), &mut out).unwrap();
+        let responses: Vec<Response> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        // Ready + Error for the unknown filesystem; Cancel produces no reply.
+        assert_eq!(responses.len(), 2);
+        assert!(matches!(responses[0], Response::Ready { .. }));
+        match &responses[1] {
+            Response::Error { message } => assert!(message.contains("no mounted btrfs")),
+            other => panic!("expected error, got {other:?}"),
         }
     }
 }

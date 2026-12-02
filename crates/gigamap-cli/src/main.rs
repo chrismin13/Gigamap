@@ -241,7 +241,11 @@ fn print_report(r: &Report) {
 
     if !r.suggestions.is_empty() {
         let total: u64 = r.suggestions.iter().map(|s| s.bytes).sum();
-        println!("Could be freed: up to {}", human(total));
+        if total > 0 {
+            println!("Could be freed: up to {}", human(total));
+        } else {
+            println!("Suggested actions");
+        }
         print_suggestions(&r.suggestions, false);
         println!("  {RISK_LEGEND}");
         println!("  Nothing has been deleted. See details with `gigamap clean <kind>`.");
@@ -553,7 +557,11 @@ fn print_suggestions(list: &[Suggestion], with_items: bool) {
             "  [{}] {:<44} {:>10}",
             risk_label(x.risk),
             x.title,
-            human(x.bytes)
+            if x.bytes == 0 {
+                "—".into()
+            } else {
+                human(x.bytes)
+            }
         );
         if with_items {
             for line in wrap(&x.detail, 70) {
@@ -1450,16 +1458,24 @@ fn print_plan(p: &Plan) {
         Runner::Root => "",
         Runner::User(_) => "",
     };
+    let balance = matches!(p.action, Action::Balance { .. });
     println!(
         "  [{}] {}  ({}{who})",
         risk_label(p.risk).trim_end(),
         p.title,
-        effect(p.bytes, p.trash_bytes)
+        if balance {
+            "deletes nothing".into()
+        } else {
+            effect(p.bytes, p.trash_bytes)
+        }
     );
     // Review-risk plans list everything that goes, even items freeing nothing.
     let review = p.risk == Risk::Caution;
     let mut items: Vec<_> = p.items.iter().filter(|i| review || i.bytes > 0).collect();
-    items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    // A balance's items are its steps, in order.
+    if !balance {
+        items.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    }
     let show: usize = if review { usize::MAX } else { 10 };
     for i in items.iter().take(show) {
         println!("      {:>10}  {}", human(i.bytes), i.label);
@@ -1491,6 +1507,43 @@ fn print_plan(p: &Plan) {
     }
     if p.steps.is_empty() {
         println!("      nothing to do");
+    }
+}
+
+/// Prints a running balance's progress: one line rewritten in place on a
+/// terminal, otherwise a line per step.
+fn balance_printer() -> impl FnMut(&gigamap_core::balance::Progress) {
+    let mut last_step = None;
+    move |p| {
+        let tty = std::io::stderr().is_terminal();
+        if !tty && last_step == Some(p.step) {
+            return;
+        }
+        last_step = Some(p.step);
+        show_balance(p, tty);
+    }
+}
+
+fn show_balance(p: &gigamap_core::balance::Progress, tty: bool) {
+    let what = match p.dusage {
+        0 => "empty chunks".to_string(),
+        d => format!("chunks under {d}% full"),
+    };
+    let moved = if p.expected > 0 {
+        format!(", moved {} of {}", p.completed, p.expected)
+    } else {
+        String::new()
+    };
+    let line = format!(
+        "  step {}/{}: {what}{moved}; {} not reserved",
+        p.step + 1,
+        p.steps,
+        human(p.unallocated)
+    );
+    if tty {
+        eprint!("\r{line:<72}");
+    } else {
+        eprintln!("{line}");
     }
 }
 
@@ -1547,7 +1600,11 @@ fn clean(
                 x.kind,
                 risk_label(x.risk),
                 x.title,
-                human(x.bytes)
+                if x.bytes == 0 {
+                    "—".into()
+                } else {
+                    human(x.bytes)
+                }
             );
         }
         if !report.privileged && report.filesystems.iter().any(FsReport::is_btrfs) {
@@ -1661,6 +1718,8 @@ fn clean(
                 "Nothing has been deleted. Pick snapshots by ID to delete them: \
                  `gigamap clean snapshots <ID>… --apply`."
             );
+        } else if kind == "balance" {
+            println!("Nothing has been changed. Adding --apply runs the balance.");
         } else {
             println!(
                 "Nothing has been changed. Adding --apply {}.",
@@ -1680,7 +1739,9 @@ fn clean(
         if !std::io::stdin().is_terminal() {
             anyhow::bail!("not deleting anything without confirmation; add --yes to confirm");
         }
-        if to_trash == 0 {
+        if kind == "balance" {
+            eprint!("Start the balance? Ctrl+C stops it safely. [y/N] ");
+        } else if to_trash == 0 {
             eprint!("Delete the above to free about {}? [y/N] ", human(total));
         } else {
             eprint!("Go ahead? This {}. [y/N] ", effect(total, to_trash));
@@ -1698,14 +1759,57 @@ fn clean(
 
     let mut outcomes = Vec::new();
     for p in runnable.iter().filter(|p| !p.steps.is_empty()) {
+        let is_balance = matches!(p.action, Action::Balance { .. });
+        let sigint = is_balance
+            .then(gigamap_core::balance::SigintGuard::install)
+            .transpose()
+            .ok()
+            .flatten();
         let outcome = if p.runner == Runner::Root && !is_root {
             if worker.is_none() {
                 worker = Some(spawn_worker()?);
             }
-            worker.as_mut().expect("just set").apply(&p.action)
+            let mut print = balance_printer();
+            let mut stopping = false;
+            worker
+                .as_mut()
+                .expect("just set")
+                .apply_with_progress(&p.action, |pr| {
+                    print(pr);
+                    if sigint.as_ref().is_some_and(|g| g.flag().load(Relaxed)) {
+                        if !stopping {
+                            stopping = true;
+                            eprintln!("\n  stopping after this chunk…");
+                        }
+                        false
+                    } else {
+                        true
+                    }
+                })
+        } else if is_balance {
+            let never = AtomicBool::new(false);
+            let flag = sigint.as_ref().map_or(&never, |g| g.flag());
+            let mut print = balance_printer();
+            let mut stopping = false;
+            gigamap_core::balance::apply(
+                &host,
+                &p.action,
+                |pr| {
+                    print(pr);
+                    if flag.load(Relaxed) && !stopping {
+                        stopping = true;
+                        eprintln!("\n  stopping after this chunk…");
+                    }
+                },
+                flag,
+            )
         } else {
             cleanup::apply(&host, &p.action)
         };
+        drop(sigint);
+        if is_balance && std::io::stderr().is_terminal() {
+            eprintln!();
+        }
         match outcome {
             Ok(o) => {
                 if !as_json {

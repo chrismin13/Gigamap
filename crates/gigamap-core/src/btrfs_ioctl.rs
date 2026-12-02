@@ -485,3 +485,59 @@ pub fn subvolume_read_only(fd: BorrowedFd) -> io::Result<bool> {
     const SUBVOL_RDONLY: u64 = 1 << 1;
     Ok(flags & SUBVOL_RDONLY != 0)
 }
+
+pub const EXTENT_TREE: u64 = 2;
+/// Holds the block group items instead of the extent tree when the
+/// filesystem has the `block_group_tree` feature.
+pub const BLOCK_GROUP_TREE: u64 = 11;
+pub const BLOCK_GROUP_ITEM_KEY: u32 = 192;
+
+/// Bytes in use inside the chunk at `logical` with this `length`, from its
+/// block group item in `tree` ([`EXTENT_TREE`] or [`BLOCK_GROUP_TREE`]).
+pub fn block_group_used(
+    fd: BorrowedFd,
+    tree: u64,
+    logical: u64,
+    length: u64,
+) -> io::Result<Option<u64>> {
+    let mut used = None;
+    tree_search(fd, tree, logical, logical, BLOCK_GROUP_ITEM_KEY, |it| {
+        if it.offset == length && it.data.len() >= 8 {
+            used = Some(rd_u64(it.data, 0));
+        }
+    })?;
+    Ok(used)
+}
+
+/// Chunks a running balance expects to move, has looked at, and has moved.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BalanceStat {
+    pub expected: u64,
+    pub considered: u64,
+    pub completed: u64,
+}
+
+// _IOR(0x94, 34, struct btrfs_ioctl_balance_args): 1024 bytes.
+const BALANCE_PROGRESS: libc::Ioctl =
+    ((2u64 << 30) | (1024u64 << 16) | (MAGIC << 8) | 34) as libc::Ioctl;
+
+/// Progress of the balance running on the filesystem `fd` is on, or `None`
+/// when none is running.
+pub fn balance_progress(fd: BorrowedFd) -> io::Result<Option<BalanceStat>> {
+    // flags, state, then data/meta/sys filter args (136 bytes each), then
+    // the progress counters at byte 424.
+    let mut args = [0u64; 128];
+    let ret = unsafe { libc::ioctl(fd.as_raw_fd(), BALANCE_PROGRESS, args.as_mut_ptr()) };
+    if ret < 0 {
+        let e = io::Error::last_os_error();
+        return match e.raw_os_error() {
+            Some(libc::ENOTCONN) => Ok(None),
+            _ => Err(e),
+        };
+    }
+    Ok(Some(BalanceStat {
+        expected: args[53],
+        considered: args[54],
+        completed: args[55],
+    }))
+}

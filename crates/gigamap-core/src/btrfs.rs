@@ -112,6 +112,31 @@ fn uuid_for_source(source: &str) -> Option<String> {
     None
 }
 
+/// The same filesystem's allocation, read again (e.g. while a balance runs).
+pub fn reread(fs: &BtrfsFs) -> Option<BtrfsFs> {
+    let mut new = read_fs(&fs.uuid, fs.dev)?;
+    new.mounts = fs.mounts.clone();
+    Some(new)
+}
+
+/// What btrfs is busy with right now that excludes a balance (e.g.
+/// `balance`, `device remove`), or `None` when it's free. Kernels before
+/// 5.10 don't say, and count as free.
+pub fn exclusive_operation(uuid: &str) -> Option<String> {
+    let op =
+        fs::read_to_string(PathBuf::from(SYSFS).join(uuid).join("exclusive_operation")).ok()?;
+    let op = op.trim();
+    (!op.is_empty() && op != "none").then(|| op.to_string())
+}
+
+/// Whether the filesystem keeps block group items in their own tree.
+pub fn has_block_group_tree(uuid: &str) -> bool {
+    PathBuf::from(SYSFS)
+        .join(uuid)
+        .join("features/block_group_tree")
+        .exists()
+}
+
 fn read_u64(p: &Path) -> Option<u64> {
     fs::read_to_string(p).ok()?.trim().parse().ok()
 }

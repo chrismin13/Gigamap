@@ -123,6 +123,9 @@ pub enum Action {
     RemoveCrashDumps { files: Vec<String> },
     /// Clear web browsers' caches (browser ids or Flatpak app ids).
     ClearBrowserCaches { user: String, browsers: Vec<String> },
+    /// Hand back empty space reserved for file contents on btrfs filesystem
+    /// `fs` (its UUID) with a filtered balance (see [`crate::balance`]).
+    Balance { fs: String },
 }
 
 /// Who has to run an action.
@@ -148,7 +151,8 @@ impl Action {
             | Action::ClearUpdateCache
             | Action::RemoveLiveApplyRef
             | Action::DeleteSnapshots { .. }
-            | Action::RemoveCrashDumps { .. } => Runner::Root,
+            | Action::RemoveCrashDumps { .. }
+            | Action::Balance { .. } => Runner::Root,
             Action::FlatpakRemoveRuntimes { installation, .. } => match installation {
                 Scope::System => Runner::Root,
                 Scope::User(u) => Runner::User(u.clone()),
@@ -604,6 +608,12 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
             appcaches::plan_clear_browsers(host, &u, browsers, &mut items, &mut steps)?;
             (format!("Clear {user}'s web browser caches"), Risk::Safe)
         }
+        Action::Balance { fs } => {
+            let title = crate::balance::plan(host, fs, &mut items, &mut steps)?;
+            // Nothing is deleted: the items say how much comes back.
+            together = Some(0);
+            (title, Risk::Safe)
+        }
     };
     // An action either deletes or moves to the trash, never a mix.
     let total = together.unwrap_or_else(|| items.iter().map(|i| i.bytes).sum());
@@ -649,6 +659,10 @@ pub fn check_runner(host: &Host, runner: &Runner) -> Result<()> {
 
 /// Re-plan the action against the current system and carry it out.
 pub fn apply(host: &Host, action: &Action) -> Result<Outcome> {
+    if let Action::Balance { .. } = action {
+        let never = std::sync::atomic::AtomicBool::new(false);
+        return crate::balance::apply(host, action, |_| {}, &never);
+    }
     let plan = plan(host, action)?;
     check_runner(host, &plan.runner)?;
     let results = plan
@@ -685,8 +699,11 @@ fn run_command(argv: &[String], sysroot_remount_flags: Option<libc::c_ulong>) ->
     use std::os::unix::process::CommandExt;
     // From `/`, so a project's settings (.npmrc, go.mod…) in the
     // current folder don't change what a tool does.
+    // Output goes to stderr: in the worker, stdout carries its replies.
     let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..]).current_dir("/");
+    cmd.args(&argv[1..])
+        .current_dir("/")
+        .stdout(std::io::stderr());
     if let Some(flags) = sysroot_remount_flags {
         // SAFETY: only async-signal-safe syscalls (unshare, mount) with no
         // allocations or locks, running in the forked child before exec.

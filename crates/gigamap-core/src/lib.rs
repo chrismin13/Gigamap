@@ -6,6 +6,7 @@
 
 pub mod alerts;
 pub mod appcaches;
+pub mod balance;
 pub mod btrfs;
 pub mod btrfs_ioctl;
 pub mod categories;
@@ -18,6 +19,7 @@ pub mod du;
 pub mod files;
 pub mod flatpak;
 pub mod gvariant;
+pub mod health;
 pub mod host;
 pub mod keyfile;
 pub mod mounts;

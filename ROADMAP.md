@@ -45,8 +45,8 @@ Snapshots
 - [x] Action: delete selected snapshots (`snapper delete` when snapper owns them, otherwise `btrfs subvolume delete`), root, review risk. ✔ Fixture.
 
 Disk health
-- [ ] Balance action for the "could report full" problem: filtered balance in steps (dusage 0→5→10→20), progress streamed through the worker, cancellable. ✔ Fixture filled on purpose; unallocated space goes up.
-- [ ] Warn when the disk is >90% full or metadata >75%, with what to do.
+- [x] Balance action for the "could report full" problem: filtered balance in steps (dusage 0→5→10→20), progress streamed through the worker, cancellable. ✔ Fixture filled on purpose; unallocated space goes up.
+- [x] Warn when the disk is >90% full or metadata >75%, with what to do.
 
 Safer cleanup
 - [x] Personal data (e.g. leftover app data) goes to the trash instead of being deleted, using the freedesktop trash format directly; caches and temporary files are still deleted. ✔ Fake-home test: item appears in Trash with a valid `.trashinfo`.
