@@ -299,13 +299,23 @@ fn print_report(r: &Report) {
     }
 
     if !r.privileged {
-        println!("Tip: add --root (asks for your password) to see everything and get exact sizes.");
+        if r.filesystems.iter().any(FsReport::is_btrfs) {
+            println!(
+                "Tip: add --root (asks for your password) to see everything and get exact sizes."
+            );
+        } else {
+            println!("Tip: add --root (asks for your password) to see everything.");
+        }
     }
 }
 
 fn print_fs(f: &FsReport) {
-    let name = f.fs.label.as_deref().unwrap_or(&f.fs.uuid);
-    println!("Disk \"{name}\"");
+    let name = f.name();
+    if f.is_btrfs() {
+        println!("Disk \"{name}\"");
+    } else {
+        println!("Disk \"{name}\" ({})", f.fs_type);
+    }
     println!(
         "  {} used of {}  ·  about {} free",
         human(f.used),
@@ -337,13 +347,14 @@ fn print_fs(f: &FsReport) {
                 bar(c.bytes, f.used)
             );
         }
-        let meta_label = "Records of your files";
-        println!(
-            "    {:<30} {:>10}  {}",
-            meta_label,
-            human(f.metadata_on_disk),
-            bar(f.metadata_on_disk, f.used)
-        );
+        if f.is_btrfs() {
+            println!(
+                "    {:<30} {:>10}  {}",
+                "Records of your files",
+                human(f.metadata_on_disk),
+                bar(f.metadata_on_disk, f.used)
+            );
+        }
         if exact {
             if b.unaccounted.unsigned_abs() >= 1 << 20 {
                 println!(
@@ -353,9 +364,14 @@ fn print_fs(f: &FsReport) {
                 );
             }
         } else if b.unaccounted > 0 {
+            let label = if !f.is_btrfs() && b.unreadable_dirs == 0 {
+                "Filesystem overhead & other"
+            } else {
+                "Couldn't look into"
+            };
             println!(
                 "    {:<30} {:>10}  {}",
-                "Couldn't look into",
+                label,
                 human(b.unaccounted as u64),
                 bar(b.unaccounted as u64, f.used)
             );
@@ -367,10 +383,12 @@ fn print_fs(f: &FsReport) {
             );
         }
         println!();
-        note(
-            "\"Records of your files\" is how btrfs keeps track of where everything is \
-             (stored twice for safety).",
-        );
+        if f.is_btrfs() {
+            note(
+                "\"Records of your files\" is how btrfs keeps track of where everything is \
+                 (stored twice for safety).",
+            );
+        }
         if exact {
             note(
                 "\"If deleted, frees\" is smaller than the size when some of the data is \
@@ -1270,7 +1288,7 @@ fn print_snapshots(r: &Report) {
         if list.snapshots.is_empty() && list.complete {
             continue;
         }
-        let name = f.fs.label.as_deref().unwrap_or(&f.fs.uuid);
+        let name = f.name();
         let found = if list.complete {
             ""
         } else {
@@ -1505,7 +1523,7 @@ fn clean(kind: Option<String>, picks: Vec<String>, apply: bool, yes: bool, how: 
                 human(x.bytes)
             );
         }
-        if !report.privileged {
+        if !report.privileged && report.filesystems.iter().any(FsReport::is_btrfs) {
             println!("Snapshots aren't listed without --root (`gigamap clean snapshots` asks).");
         }
         return Ok(());

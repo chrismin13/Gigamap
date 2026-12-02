@@ -20,7 +20,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::host::Host;
-use crate::mounts::Mount;
+use crate::mounts::{Mount, VIRTUAL_FS, holds_files, mount_of};
 use crate::scan::plan_roots;
 use crate::users;
 
@@ -160,31 +160,6 @@ pub struct FilesResult {
     pub elapsed: Duration,
 }
 
-/// Filesystems that only show kernel state or devices; nothing on disk.
-const VIRTUAL_FS: &[&str] = &[
-    "proc",
-    "sysfs",
-    "devtmpfs",
-    "devpts",
-    "cgroup",
-    "cgroup2",
-    "securityfs",
-    "debugfs",
-    "tracefs",
-    "bpf",
-    "configfs",
-    "pstore",
-    "efivarfs",
-    "mqueue",
-    "hugetlbfs",
-    "fusectl",
-    "binfmt_misc",
-    "autofs",
-    "selinuxfs",
-    "rpc_pipefs",
-    "nsfs",
-];
-
 /// Where to look when no path is given: everything on the disks that hold
 /// the system and home folders when root (each place once, as `report`
 /// walks it), otherwise the user's own home folder.
@@ -196,11 +171,7 @@ pub fn default_paths(host: &Host, all_mounts: &[Mount]) -> Result<Vec<PathBuf>> 
         let mut devs: Vec<(u32, u32)> = Vec::new();
         for p in &wanted {
             if let Some(m) = mount_of(p, all_mounts)
-                && !VIRTUAL_FS.contains(&m.fs_type.as_str())
-                && !matches!(
-                    m.fs_type.as_str(),
-                    "overlay" | "tmpfs" | "squashfs" | "erofs"
-                )
+                && holds_files(m)
                 && !devs.contains(&m.dev)
             {
                 devs.push(m.dev);
@@ -224,22 +195,6 @@ pub fn default_paths(host: &Host, all_mounts: &[Mount]) -> Result<Vec<PathBuf>> 
     }
     let home = std::env::var_os("HOME").context("can't tell where your home folder is")?;
     Ok(vec![PathBuf::from(home)])
-}
-
-/// The mount that shows `host_path` (the deepest one; the last one if
-/// several are stacked on the same point).
-fn mount_of<'a>(host_path: &Path, all_mounts: &'a [Mount]) -> Option<&'a Mount> {
-    let mut best: Option<&Mount> = None;
-    for m in all_mounts {
-        if host_path.starts_with(&m.mount_point)
-            && best.is_none_or(|b| {
-                m.mount_point.components().count() >= b.mount_point.components().count()
-            })
-        {
-            best = Some(m);
-        }
-    }
-    best
 }
 
 /// One starting point, or a mount entered on the way: maps local paths under

@@ -1,6 +1,8 @@
 //! Path-based categories for the "where does my disk go" breakdown.
 //!
 //! Patterns are host paths where `*` matches exactly one path component.
+//! `~/` stands for any home folder: `/var/home/*/` on atomic systems, and
+//! `/home/*/` elsewhere. `/home/linuxbrew` likewise matches both.
 //! A directory takes the category of the first pattern that matches it,
 //! otherwise it inherits its parent's, so deeper patterns override shallower
 //! ones (e.g. `.var/app/com.valvesoftware.Steam` inside Flatpak app data).
@@ -32,13 +34,13 @@ pub const CATEGORIES: &[Category] = &[
         id: "flatpak",
         name: "Apps",
         description: "Apps from your software center (Flatpak), plus the shared parts they need to run (runtimes)",
-        patterns: &["/var/lib/flatpak", "/var/home/*/.local/share/flatpak"],
+        patterns: &["/var/lib/flatpak", "~/.local/share/flatpak"],
     },
     Category {
         id: "flatpak-data",
         name: "App data & settings",
         description: "Settings, logins and files your apps keep for themselves (in ~/.var/app)",
-        patterns: &["/var/home/*/.var/app"],
+        patterns: &["~/.var/app"],
     },
     Category {
         id: "containers",
@@ -48,8 +50,8 @@ pub const CATEGORIES: &[Category] = &[
             "/var/lib/containers",
             "/var/lib/docker",
             "/var/lib/containerd",
-            "/var/home/*/.local/share/containers",
-            "/var/home/*/.local/share/docker",
+            "~/.local/share/containers",
+            "~/.local/share/docker",
         ],
     },
     Category {
@@ -57,16 +59,16 @@ pub const CATEGORIES: &[Category] = &[
         name: "Games (Steam)",
         description: "Steam, your installed games and their caches",
         patterns: &[
-            "/var/home/*/.local/share/Steam",
-            "/var/home/*/.steam",
-            "/var/home/*/.var/app/com.valvesoftware.Steam",
+            "~/.local/share/Steam",
+            "~/.steam",
+            "~/.var/app/com.valvesoftware.Steam",
         ],
     },
     Category {
         id: "android",
         name: "Android apps (Waydroid)",
         description: "The Android system and apps used by Waydroid",
-        patterns: &["/var/lib/waydroid", "/var/home/*/.local/share/waydroid"],
+        patterns: &["/var/lib/waydroid", "~/.local/share/waydroid"],
     },
     Category {
         id: "vms",
@@ -74,17 +76,17 @@ pub const CATEGORIES: &[Category] = &[
         description: "Virtual computers' disks (GNOME Boxes, virt-manager, VirtualBox)",
         patterns: &[
             "/var/lib/libvirt/images",
-            "/var/home/*/VirtualBox VMs",
-            "/var/home/*/.local/share/libvirt/images",
-            "/var/home/*/.local/share/gnome-boxes",
-            "/var/home/*/.var/app/org.gnome.Boxes",
+            "~/VirtualBox VMs",
+            "~/.local/share/libvirt/images",
+            "~/.local/share/gnome-boxes",
+            "~/.var/app/org.gnome.Boxes",
         ],
     },
     Category {
         id: "homebrew",
         name: "Homebrew",
         description: "Command-line tools installed with brew",
-        patterns: &["/var/home/linuxbrew"],
+        patterns: &["/home/linuxbrew"],
     },
     Category {
         id: "logs",
@@ -96,26 +98,27 @@ pub const CATEGORIES: &[Category] = &[
         id: "caches",
         name: "Caches & temporary files",
         description: "Copies apps keep so they load faster; apps recreate them if deleted",
-        patterns: &["/var/cache", "/var/tmp", "/var/home/*/.cache"],
+        patterns: &["/var/cache", "/var/tmp", "~/.cache"],
     },
     Category {
         id: "trash",
         name: "Trash",
         description: "Files you deleted that are still in the trash",
-        patterns: &["/var/home/*/.local/share/Trash"],
+        patterns: &["~/.local/share/Trash"],
     },
     Category {
         id: "home",
         name: "Your files",
         description: "Documents, downloads, pictures and everything else in your home folder",
-        patterns: &["/var/home", "/var/roothome"],
+        patterns: &["/var/home", "/home", "/var/roothome", "/root"],
     },
     Category {
         id: "snapshots",
         name: "Snapshots & hidden storage",
         description: "Saved earlier states of your disk (snapshots) and storage areas that don't appear as normal folders",
-        // Where snapper's snapshots are visible; the rest aren't mounted.
-        patterns: &["/.snapshots", "/home/.snapshots", "/var/home/.snapshots"],
+        // Where snapper's snapshots are visible (also under /var/home); the rest
+        // aren't mounted.
+        patterns: &["/.snapshots", "/home/.snapshots"],
     },
     Category {
         id: "system",
@@ -140,12 +143,21 @@ impl Rules {
         let mut rules = Vec::new();
         for (id, cat) in CATEGORIES.iter().enumerate() {
             for p in cat.patterns {
-                let comps: Vec<String> = p
-                    .split('/')
-                    .filter(|c| !c.is_empty())
-                    .map(str::to_owned)
-                    .collect();
-                rules.push((comps, id));
+                let (prefixes, rest): (&[&str], &str) = if let Some(r) = p.strip_prefix("~/") {
+                    (&["/var/home/*/", "/home/*/"], r)
+                } else if let Some(r) = p.strip_prefix("/home/") {
+                    (&["/var/home/", "/home/"], r)
+                } else {
+                    (&[""], p)
+                };
+                for pre in prefixes {
+                    let comps: Vec<String> = format!("{pre}{rest}")
+                        .split('/')
+                        .filter(|c| !c.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    rules.push((comps, id));
+                }
             }
         }
         let max_depth = rules.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
@@ -212,6 +224,13 @@ mod tests {
         assert_eq!(id("/var/lib/foo"), "system");
         assert_eq!(id("/var/lib/systemd/coredump/core.x.zst"), "logs");
         assert_eq!(id("/var/home/a/.local/share/docker/volumes"), "containers");
+        // Regular distros: homes in /home, root's in /root.
+        assert_eq!(id("/home/a/.cache/x"), "caches");
+        assert_eq!(id("/home/a/Documents/x.pdf"), "home");
+        assert_eq!(id("/home/a/.var/app/org.gnome.Boxes/x"), "vms");
+        assert_eq!(id("/home/linuxbrew/.linuxbrew/bin/x"), "homebrew");
+        assert_eq!(id("/root/x"), "home");
+        assert_eq!(id("/home/.snapshots/1/snapshot/x"), "snapshots");
         // The scanner relies on match_dir only matching a pattern's exact depth.
         assert!(r.match_dir(Path::new("/var/home/a/.cache/pip")).is_none());
     }

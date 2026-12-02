@@ -32,6 +32,80 @@ pub fn place(p: &Path) -> std::io::Result<Place> {
     Ok((st.stx_dev_major, st.stx_dev_minor, st.stx_mnt_id))
 }
 
+/// Filesystems that only show kernel state or devices; nothing on disk.
+pub const VIRTUAL_FS: &[&str] = &[
+    "proc",
+    "sysfs",
+    "devtmpfs",
+    "devpts",
+    "cgroup",
+    "cgroup2",
+    "securityfs",
+    "debugfs",
+    "tracefs",
+    "bpf",
+    "configfs",
+    "pstore",
+    "efivarfs",
+    "mqueue",
+    "hugetlbfs",
+    "fusectl",
+    "binfmt_misc",
+    "autofs",
+    "selinuxfs",
+    "rpc_pipefs",
+    "nsfs",
+];
+
+/// A filesystem that stores files on a disk: not a virtual one, and not a
+/// layer over others (overlay, composefs) or a RAM disk or read-only image.
+pub fn holds_files(m: &Mount) -> bool {
+    !VIRTUAL_FS.contains(&m.fs_type.as_str())
+        && !matches!(
+            m.fs_type.as_str(),
+            "overlay"
+                | "fuse.fuse-overlayfs"
+                | "tmpfs"
+                | "ramfs"
+                | "squashfs"
+                | "erofs"
+                | "iso9660"
+        )
+}
+
+/// The mount that shows `host_path` (the deepest one; the last one if
+/// several are stacked on the same point).
+pub fn mount_of<'a>(host_path: &Path, all_mounts: &'a [Mount]) -> Option<&'a Mount> {
+    let mut best: Option<&Mount> = None;
+    for m in all_mounts {
+        if host_path.starts_with(&m.mount_point)
+            && best.is_none_or(|b| {
+                m.mount_point.components().count() >= b.mount_point.components().count()
+            })
+        {
+            best = Some(m);
+        }
+    }
+    best
+}
+
+/// The mount point that best names a filesystem mounted in several places:
+/// `/` if it's there, else the one showing the top-most part of it.
+pub fn main_mount_point(fs_mounts: &[Mount]) -> PathBuf {
+    fs_mounts
+        .iter()
+        .min_by_key(|m| {
+            (
+                m.mount_point != Path::new("/"),
+                m.root.components().count(),
+                m.mount_point.components().count(),
+                &m.mount_point,
+            )
+        })
+        .map(|m| m.mount_point.clone())
+        .unwrap_or_default()
+}
+
 pub fn read_mounts() -> Result<Vec<Mount>> {
     let text =
         std::fs::read_to_string("/proc/self/mountinfo").context("reading /proc/self/mountinfo")?;

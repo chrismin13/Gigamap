@@ -1,5 +1,6 @@
 //! The top-level "where does my disk go" report.
 
+use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 
 use anyhow::Result;
@@ -67,6 +68,15 @@ pub struct Report {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct FsReport {
+    /// `btrfs`, or e.g. `ext4`/`xfs` on regular distros. Only btrfs gets
+    /// exact sizes, snapshots and the allocation numbers in `fs`; for others,
+    /// `fs.data` is the whole filesystem and the other areas are 0.
+    #[serde(default = "btrfs_name")]
+    pub fs_type: String,
+    /// Where it's mounted: `/` if it holds the system, else the mount
+    /// showing most of it.
+    #[serde(default)]
+    pub mount_point: PathBuf,
     pub fs: BtrfsFs,
     pub size: u64,
     pub used: u64,
@@ -82,6 +92,26 @@ pub struct FsReport {
     /// Snapshots on this filesystem (complete only with root).
     pub snapshots: Option<SnapshotList>,
     pub findings: Vec<Finding>,
+}
+
+fn btrfs_name() -> String {
+    "btrfs".into()
+}
+
+impl FsReport {
+    pub fn is_btrfs(&self) -> bool {
+        self.fs_type == "btrfs"
+    }
+
+    /// What to call it: its label, else where it's mounted (other
+    /// filesystems), else its UUID.
+    pub fn name(&self) -> String {
+        match &self.fs.label {
+            Some(l) => l.clone(),
+            None if !self.is_btrfs() => self.mount_point.display().to_string(),
+            None => self.fs.uuid.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -184,7 +214,17 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
                 (f, c, os, st, dc, d, v, cd, ac)
             })
         },
-        || build_filesystems(host, opts, progress, &all_mounts, &rules, privileged),
+        || {
+            build_filesystems(
+                host,
+                opts,
+                progress,
+                &all_mounts,
+                &rules,
+                privileged,
+                &users,
+            )
+        },
     );
     let (flatpak, containers, os, steam, dev_caches, docker, vms, crash_dumps, app_caches) =
         match providers {
@@ -236,7 +276,8 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
         suggestions.sort_by(|a, b| a.risk.cmp(&b.risk).then(b.bytes.cmp(&a.bytes)));
     }
 
-    let other_volumes = volumes::other_volumes(host, &all_mounts);
+    let walked: Vec<(u32, u32)> = filesystems.iter().map(|f| f.fs.dev).collect();
+    let other_volumes = volumes::other_volumes(host, &all_mounts, &walked);
     let mut findings: Vec<Finding> = other_volumes
         .iter()
         .filter_map(|v| ostree::boot_finding(v, deployments.as_deref(), os_storage.as_ref()))
@@ -270,8 +311,9 @@ fn build_filesystems(
     all_mounts: &[mounts::Mount],
     rules: &Rules,
     privileged: bool,
+    users: &[User],
 ) -> Vec<FsReport> {
-    btrfs::discover(all_mounts)
+    let mut out: Vec<FsReport> = btrfs::discover(all_mounts)
         .into_iter()
         .map(|fs| {
             let scanned = opts
@@ -289,6 +331,8 @@ fn build_filesystems(
             let snapshots = Some(snapshots::list(host, &fs, all_mounts, sampled.as_ref()));
             let findings = findings(&fs, breakdown.as_ref(), sampled.as_ref(), privileged);
             FsReport {
+                fs_type: btrfs_name(),
+                mount_point: mounts::main_mount_point(&fs.mounts),
                 size: fs.device_size,
                 used: fs.used_on_disk(),
                 free_estimate: fs.free_estimate(),
@@ -302,7 +346,60 @@ fn build_filesystems(
                 fs,
             }
         })
-        .collect()
+        .collect();
+    // Other filesystems (ext4, xfs…) get the folder walk only.
+    let plain = volumes::plain_filesystems(host, all_mounts, users);
+    out.extend(plain.into_iter().map(|p| {
+        let breakdown = opts.scan.then(|| {
+            let r = scan::scan(host, rules, all_mounts, p.fs.dev, progress);
+            breakdown(&p.fs, r, None)
+        });
+        let findings = plain_findings(&p.fs, breakdown.as_ref(), privileged);
+        FsReport {
+            fs_type: p.fs_type,
+            mount_point: p.mount_point,
+            size: p.fs.device_size,
+            used: p.fs.used_on_disk(),
+            free_estimate: p.available,
+            unallocated: 0,
+            metadata_on_disk: 0,
+            breakdown,
+            sampled: None,
+            sample_error: None,
+            snapshots: None,
+            findings,
+            fs: p.fs,
+        }
+    }));
+    out
+}
+
+/// What the folder walk tells about a non-btrfs filesystem.
+fn plain_findings(fs: &BtrfsFs, breakdown: Option<&Breakdown>, privileged: bool) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let Some(b) = breakdown else { return out };
+    let used = fs.data.disk_used.max(1) as f64;
+    if !privileged
+        && b.unreadable_dirs > 0
+        && b.unaccounted > 0
+        && b.unaccounted as f64 / used > 0.05
+    {
+        out.push(Finding {
+            severity: Severity::Info,
+            title: format!("{} couldn't be looked into", human(b.unaccounted as u64)),
+            detail: "The disk holds more than Gigamap could see, probably in folders only \
+                     an administrator can open (plus filesystem overhead). Add --root to see everything."
+                .into(),
+        });
+    }
+    if b.unreadable_dirs > 0 && !privileged {
+        out.push(Finding {
+            severity: Severity::Info,
+            title: format!("{} folders need administrator access", b.unreadable_dirs),
+            detail: "Their size isn't counted above. Add --root to include them.".into(),
+        });
+    }
+    out
 }
 
 fn breakdown(fs: &BtrfsFs, scan: ScanResult, sampled: Option<&SampleResult>) -> Breakdown {

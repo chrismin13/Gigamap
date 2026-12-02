@@ -63,7 +63,7 @@ More things that use space
 - [x] Biggest and oldest files anywhere (power users): `gigamap files --largest/--oldest`.
 
 Reach
-- [ ] Regular distros: `/home` paths; non-btrfs main disk in walk-only mode. ✔ Run inside a Fedora Workstation container.
+- [x] Regular distros: `/home` paths; non-btrfs main disk in walk-only mode. ✔ Run inside a Fedora Workstation container.
 - [ ] Stable `--json` for every command, shown by example in README.
 
 ## M3 GTK app (GTK4 + libadwaita)

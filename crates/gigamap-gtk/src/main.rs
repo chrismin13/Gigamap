@@ -359,7 +359,7 @@ fn show_report(ui: &Ui, r: &Report) {
 }
 
 fn show_fs(ui: &Ui, f: &FsReport) {
-    let name = f.fs.label.as_deref().unwrap_or(&f.fs.uuid);
+    let name = f.name();
     let header = gtk::Box::new(gtk::Orientation::Vertical, 6);
     header.append(&label(&format!("Disk “{name}”"), &["title-2"]));
     header.append(&label(
@@ -406,12 +406,14 @@ fn show_fs(ui: &Ui, f: &FsReport) {
                 c.exclusive_bytes.map(human),
             ));
         }
-        g.add(&size_row(
-            "Records of your files",
-            "How btrfs keeps track of where everything is (stored twice for safety)",
-            &human(f.metadata_on_disk),
-            None,
-        ));
+        if f.is_btrfs() {
+            g.add(&size_row(
+                "Records of your files",
+                "How btrfs keeps track of where everything is (stored twice for safety)",
+                &human(f.metadata_on_disk),
+                None,
+            ));
+        }
         if exact {
             if b.unaccounted.unsigned_abs() >= 1 << 20 {
                 g.add(&size_row(
