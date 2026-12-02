@@ -1,0 +1,57 @@
+name: Flatpak
+
+# The app as a Flatpak bundle (artifact `gigamap-flatpak`), plus clippy for
+# the GTK crate in the same GNOME SDK. Called from ci.yml and release.yml.
+on:
+  workflow_call:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  cli:
+    name: static CLI for the bundle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install # version and musl target from rust-toolchain.toml
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked --target x86_64-unknown-linux-musl -p gigamap-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gigamap-static
+          path: target/x86_64-unknown-linux-musl/release/gigamap
+          retention-days: 1
+
+  bundle:
+    name: Flatpak bundle, GTK clippy
+    needs: cli
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: gigamap-static
+          path: target/x86_64-unknown-linux-musl/release
+      - run: chmod +x target/x86_64-unknown-linux-musl/release/gigamap
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@v6.8
+        with:
+          manifest-path: flatpak/com.chrismin13.Gigamap.yml
+          branch: stable
+          bundle: gigamap.flatpak
+          artifact-name: gigamap-flatpak
+          repository-url: https://dl.flathub.org/repo/flathub.flatpakrepo
+          cache-key: flatpak-builder-${{ hashFiles('Cargo.lock') }}
+      - name: Lint the GTK app (clippy, warnings are errors)
+        run: |
+          cargo_home=$PWD/target/sdk-cargo
+          mkdir -p "$cargo_home"
+          flatpak run --no-documents-portal --share=network --filesystem="$PWD" \
+            --env=CARGO_HOME="$cargo_home" --env=CARGO_TARGET_DIR="$PWD/target/sdk" \
+            --env=PATH=/usr/lib/sdk/rust-stable/bin:/usr/bin --cwd="$PWD" \
+            --command=cargo org.gnome.Sdk//50 \
+            clippy -q --locked --no-deps -p gigamap-gtk --all-targets -- -D warnings

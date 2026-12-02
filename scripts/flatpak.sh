@@ -21,9 +21,9 @@ if command -v flatpak-builder >/dev/null; then
 else
     builder="flatpak run --filesystem=$root org.flatpak.Builder"
 fi
-$builder --force-clean --state-dir="$out/state" --repo="$out/repo" \
+$builder --force-clean --default-branch=stable --state-dir="$out/state" --repo="$out/repo" \
     ${FLATPAK_BUILDER_ARGS:-} "$out/build" flatpak/com.chrismin13.Gigamap.yml
-flatpak build-bundle "$out/repo" "$out/gigamap.flatpak" com.chrismin13.Gigamap \
+flatpak build-bundle "$out/repo" "$out/gigamap.flatpak" com.chrismin13.Gigamap stable \
     --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
 echo "$out/gigamap.flatpak"
 
