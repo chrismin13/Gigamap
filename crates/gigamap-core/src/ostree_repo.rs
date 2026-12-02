@@ -481,14 +481,16 @@ mod tests {
             ("usr/lib/shared.bin", 3, 300_000),
             ("usr/share/doc/same/README", 5, 10_000),
         ];
+        // Branch names mustn't look like checksum prefixes: ostree would read
+        // "a" or "b" as a short commit id whenever a checksum starts with it.
         let ca = commit(
             &repo,
-            "a",
+            "version-a",
             &[shared[0], shared[1], ("usr/bin/only-a", 7, 200_000)],
         );
         let cb = commit(
             &repo,
-            "b",
+            "version-b",
             &[
                 shared[0],
                 shared[1],
@@ -501,8 +503,8 @@ mod tests {
         assert_eq!(u.missing_objects, 0);
         assert_eq!(u.unused(), 0);
         assert_eq!(u.total_bytes, object_bytes(&repo));
-        assert_eq!(u.frees(0b01), really_frees(&repo, &["a"]));
-        assert_eq!(u.frees(0b10), really_frees(&repo, &["b"]));
+        assert_eq!(u.frees(0b01), really_frees(&repo, &["version-a"]));
+        assert_eq!(u.frees(0b10), really_frees(&repo, &["version-b"]));
         assert_eq!(u.frees(0b11), u.total_bytes);
         // Shared parts are counted for both, but only once in the total.
         let shared = u.used_by(0) - u.frees(0b01);

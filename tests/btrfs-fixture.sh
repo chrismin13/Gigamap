@@ -339,11 +339,14 @@ EOF
 import json, sys
 r = json.load(open(sys.argv[1]))
 fs = next(f for f in r["filesystems"] if f["fs"]["label"] == "gigamap-fixture")
-warns = [x for x in fs["findings"] if x["severity"] == "warning" and "full" in x["title"]]
-if warns:
-    print("ok   >90% full warning:", warns[0]["title"])
+# A full system disk is a warning; a full second or external drive (as this
+# loop-mounted fixture usually counts) is only worth knowing.
+want = "warning" if fs.get("drive", "system") == "system" else "info"
+hits = [x for x in fs["findings"] if x["severity"] == want and "% full" in x["title"]]
+if hits:
+    print("ok   >90%% full %s (%s drive): %s" % (want, fs.get("drive", "system"), hits[0]["title"]))
 else:
-    print("FAIL expected >90% full warning; findings:", fs["findings"])
+    print("FAIL expected >90%% full %s; findings:" % want, fs["findings"])
     sys.exit(1)
 EOF
 
