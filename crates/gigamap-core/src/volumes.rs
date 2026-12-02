@@ -1,5 +1,6 @@
 //! Plain `df`-style numbers for non-btrfs block-device mounts (e.g. `/boot`),
-//! and the non-btrfs filesystems that hold the system or home folders.
+//! the non-btrfs filesystems that hold the system or home folders, and
+//! second and external drives.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -62,6 +63,7 @@ pub struct PlainFs {
     pub mount_point: PathBuf,
     /// Free space normal users can write to (`df`'s "Avail").
     pub available: u64,
+    pub drive: Drive,
 }
 
 /// Network filesystems: walking them can take very long and they aren't
@@ -79,14 +81,61 @@ const NETWORK_FS: &[&str] = &[
     "fuse.rclone",
 ];
 
+/// What a filesystem is to the user. Second and external drives get their
+/// own breakdown; files on them count as "Your files" unless a rule says
+/// otherwise (e.g. a Steam library counts as games).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Drive {
+    /// Holds the system or someone's home folder.
+    #[default]
+    System,
+    /// Another disk inside the computer (e.g. a games or data disk).
+    Second,
+    /// Plugged in from outside: a USB drive or memory card.
+    External,
+}
+
+impl Drive {
+    /// Plain name, e.g. "external drive".
+    pub fn noun(self) -> &'static str {
+        match self {
+            Drive::System => "disk",
+            Drive::Second => "second drive",
+            Drive::External => "external drive",
+        }
+    }
+}
+
+/// Paths whose filesystems hold the system or home folders.
+fn system_paths(users: &[User]) -> Vec<PathBuf> {
+    let mut wanted: Vec<PathBuf> = vec!["/".into(), "/sysroot".into(), "/var".into()];
+    wanted.extend(users.iter().map(|u| u.home.clone()));
+    wanted
+}
+
+/// Filesystems (by device id) holding `/`, `/sysroot`, `/var` or a home folder.
+pub fn system_devs(host: &Host, all_mounts: &[Mount], users: &[User]) -> Vec<(u32, u32)> {
+    system_paths(users)
+        .iter()
+        .filter(|p| host.path(p).exists())
+        .filter_map(|p| mounts::mount_of(p, all_mounts))
+        .map(|m| m.dev)
+        .collect()
+}
+
+/// Partitions only used to start the computer (`/boot`, the EFI partition).
+/// They stay under "Other partitions", without a breakdown.
+pub fn is_boot_partition(m: &Mount) -> bool {
+    m.mount_point == Path::new("/efi") || m.mount_point.starts_with("/boot")
+}
+
 /// The non-btrfs filesystems behind `/`, `/sysroot`, `/var` and the users'
 /// home folders. Overlays (containers, composefs on atomic systems), RAM
 /// disks and network shares are left out.
 pub fn plain_filesystems(host: &Host, all_mounts: &[Mount], users: &[User]) -> Vec<PlainFs> {
-    let mut wanted: Vec<PathBuf> = vec!["/".into(), "/sysroot".into(), "/var".into()];
-    wanted.extend(users.iter().map(|u| u.home.clone()));
     let mut out: Vec<PlainFs> = Vec::new();
-    for p in &wanted {
+    for p in &system_paths(users) {
         if !host.path(p).exists() {
             continue;
         }
@@ -101,64 +150,143 @@ pub fn plain_filesystems(host: &Host, all_mounts: &[Mount], users: &[User]) -> V
         {
             continue;
         }
-        let Ok(st) = rustix::fs::statvfs(host.path(&m.mount_point)) else {
-            continue;
-        };
-        let bs = st.f_frsize;
-        let size = st.f_blocks * bs;
-        let used = (st.f_blocks - st.f_bfree) * bs;
-        let mount_point = mounts::main_mount_point(
-            &all_mounts
-                .iter()
-                .filter(|x| x.dev == m.dev)
-                .cloned()
-                .collect::<Vec<_>>(),
-        );
-        let device = m
-            .source
-            .starts_with('/')
-            .then(|| fs::canonicalize(host.path(Path::new(&m.source))).ok())
-            .flatten();
-        let by_uuid = host.path(Path::new("/dev/disk/by-uuid"));
-        let by_label = host.path(Path::new("/dev/disk/by-label"));
-        out.push(PlainFs {
-            fs: BtrfsFs {
-                uuid: device
-                    .as_deref()
-                    .and_then(|d| link_to(&by_uuid, d))
-                    .unwrap_or_else(|| m.source.clone()),
-                label: device
-                    .as_deref()
-                    .and_then(|d| link_to(&by_label, d))
-                    .map(|l| unescape_label(&l)),
-                devices: device
-                    .as_deref()
-                    .and_then(Path::file_name)
-                    .map(|n| vec![n.to_string_lossy().into_owned()])
-                    .unwrap_or_default(),
-                device_size: size,
-                data: Space {
-                    total: size,
-                    used,
-                    disk_total: size,
-                    disk_used: used,
-                },
-                metadata: Space::default(),
-                system: Space::default(),
-                global_reserve: 0,
-                dev: m.dev,
-                mounts: all_mounts
-                    .iter()
-                    .filter(|x| x.dev == m.dev)
-                    .cloned()
-                    .collect(),
-            },
-            fs_type: m.fs_type.clone(),
-            mount_point,
-            available: st.f_bavail * bs,
-        });
+        out.extend(plain_fs(host, m, all_mounts, Drive::System));
     }
     out
+}
+
+/// Second and external drives that aren't btrfs (ext4, NTFS, exFAT…):
+/// disk partitions holding neither the system nor a home folder, e.g. a USB
+/// drive under `/run/media` or a games disk in `/mnt`. Boot partitions,
+/// network shares, RAM disks, and disk images mounted through loop devices
+/// (their file is already counted where it's stored) are left out.
+pub fn extra_drives(host: &Host, all_mounts: &[Mount], users: &[User]) -> Vec<PlainFs> {
+    let system = system_devs(host, all_mounts, users);
+    let mut candidates: Vec<&Mount> = all_mounts
+        .iter()
+        .filter(|m| {
+            m.fs_type != "btrfs"
+                && is_physical(&m.source)
+                && mounts::holds_files(m)
+                && !NETWORK_FS.contains(&m.fs_type.as_str())
+                && !is_boot_partition(m)
+                && !system.contains(&m.dev)
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+    let mut out: Vec<PlainFs> = Vec::new();
+    for m in candidates {
+        if out.iter().any(|f| f.fs.dev == m.dev) || !host.path(&m.mount_point).is_dir() {
+            continue;
+        }
+        let Some(mut p) = plain_fs(host, m, all_mounts, Drive::Second) else {
+            continue;
+        };
+        p.drive = drive_kind(host, &p.fs.devices);
+        out.push(p);
+    }
+    out
+}
+
+/// A real disk partition (`/dev/sdb1`, `/dev/nvme1n1p1`, `/dev/mapper/…`),
+/// not a loop-mounted image file, compressed RAM or a network block device.
+fn is_physical(source: &str) -> bool {
+    let Some(name) = source.strip_prefix("/dev/") else {
+        return false;
+    };
+    let name = name.rsplit('/').next().unwrap_or(name);
+    !["loop", "zram", "nbd", "ram"]
+        .iter()
+        .any(|p| name.starts_with(p))
+}
+
+/// External (USB or memory card) or a second internal drive, from where the
+/// kernel lists its block devices (`/sys/class/block`).
+pub fn drive_kind(host: &Host, devices: &[String]) -> Drive {
+    if devices.iter().any(|d| is_external(host, d, 0)) {
+        Drive::External
+    } else {
+        Drive::Second
+    }
+}
+
+fn is_external(host: &Host, name: &str, depth: u32) -> bool {
+    if depth > 4 || name.is_empty() || name.contains('/') || name.starts_with('.') {
+        return false;
+    }
+    let dir = host.path(&Path::new("/sys/class/block").join(name));
+    let Ok(real) = fs::canonicalize(&dir) else {
+        return false;
+    };
+    let path = real.to_string_lossy();
+    if path.contains("/usb") || path.contains("/mmc") {
+        return true;
+    }
+    // A partition's disk is the folder above it.
+    let removable =
+        |d: &Path| fs::read_to_string(d.join("removable")).is_ok_and(|s| s.trim() == "1");
+    if removable(&real) || real.parent().is_some_and(removable) {
+        return true;
+    }
+    // Encrypted or LVM: look at the devices underneath.
+    fs::read_dir(real.join("slaves")).is_ok_and(|rd| {
+        rd.flatten()
+            .any(|e| is_external(host, &e.file_name().to_string_lossy(), depth + 1))
+    })
+}
+
+/// Size, usage and names of the non-btrfs filesystem mounted at `m`.
+fn plain_fs(host: &Host, m: &Mount, all_mounts: &[Mount], drive: Drive) -> Option<PlainFs> {
+    let st = rustix::fs::statvfs(host.path(&m.mount_point)).ok()?;
+    let bs = st.f_frsize;
+    let size = st.f_blocks * bs;
+    let used = (st.f_blocks - st.f_bfree) * bs;
+    let fs_mounts: Vec<Mount> = all_mounts
+        .iter()
+        .filter(|x| x.dev == m.dev)
+        .cloned()
+        .collect();
+    let mount_point = mounts::main_mount_point(&fs_mounts);
+    let device = m
+        .source
+        .starts_with('/')
+        .then(|| fs::canonicalize(host.path(Path::new(&m.source))).ok())
+        .flatten();
+    let by_uuid = host.path(Path::new("/dev/disk/by-uuid"));
+    let by_label = host.path(Path::new("/dev/disk/by-label"));
+    Some(PlainFs {
+        fs: BtrfsFs {
+            uuid: device
+                .as_deref()
+                .and_then(|d| link_to(&by_uuid, d))
+                .unwrap_or_else(|| m.source.clone()),
+            label: device
+                .as_deref()
+                .and_then(|d| link_to(&by_label, d))
+                .map(|l| unescape_label(&l)),
+            devices: device
+                .as_deref()
+                .and_then(Path::file_name)
+                .map(|n| vec![n.to_string_lossy().into_owned()])
+                .unwrap_or_default(),
+            device_size: size,
+            data: Space {
+                total: size,
+                used,
+                disk_total: size,
+                disk_used: used,
+            },
+            metadata: Space::default(),
+            system: Space::default(),
+            global_reserve: 0,
+            dev: m.dev,
+            mounts: fs_mounts,
+        },
+        fs_type: m.fs_type.clone(),
+        mount_point,
+        available: st.f_bavail * bs,
+        drive,
+    })
 }
 
 /// Name of the symlink in `dir` that points to `device` (udev's

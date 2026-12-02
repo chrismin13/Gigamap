@@ -8,17 +8,20 @@ use gigamap_core::categories::{CATEGORIES, Rules};
 use gigamap_core::cleanup::{self, Action, Plan, Runner, Step};
 use gigamap_core::containers::ContainerKind;
 use gigamap_core::docker::Source as DockerSource;
+use gigamap_core::history::Growth;
 use gigamap_core::host::Host;
 use gigamap_core::report::{self, Finding, FsReport, Report, ReportOptions, Severity, human};
 use gigamap_core::sample::SampleOptions;
 use gigamap_core::sandbox;
 use gigamap_core::snapshots::{self, Snapshot};
 use gigamap_core::suggest::{Risk, Suggestion};
+use gigamap_core::volumes::Drive;
 use gigamap_core::worker::{self, Launcher, Worker};
 
 mod alerts;
 mod duplicates;
 mod files;
+mod history;
 mod json;
 
 #[derive(Parser)]
@@ -90,6 +93,8 @@ enum Command {
     Check(alerts::CheckArgs),
     /// Configure background alerts and their 30-minute timer
     Alerts(alerts::AlertsArgs),
+    /// What grew since last week, from summaries of earlier reports
+    History(history::HistoryArgs),
 }
 
 fn main() -> Result<()> {
@@ -122,12 +127,17 @@ fn main() -> Result<()> {
         Command::Worker => {
             worker::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout())?;
         }
+        Command::History(args) => history::run(args)?,
         Command::Report { json, no_scan } => {
             let report = build_report(!no_scan, how)?;
+            let growth = (!no_scan).then(|| history::record(&report)).flatten();
             if json {
-                json::print(&report)?;
+                json::print(&json::ReportOutput {
+                    report: &report,
+                    growth: growth.as_ref(),
+                })?;
             } else {
-                print_report(&report);
+                print_report(&report, growth.as_ref());
             }
         }
         Command::Inspect {
@@ -150,6 +160,7 @@ fn main() -> Result<()> {
                 anyhow::bail!("unknown category '{id}'; run `gigamap inspect` to list them");
             };
             let report = build_report(true, how)?;
+            history::record(&report);
             if json {
                 json::print(&json::inspect(&report, cat.id))?;
             } else {
@@ -238,9 +249,12 @@ fn bar(part: u64, whole: u64) -> String {
     format!("{}{}", "█".repeat(filled), "░".repeat(BAR - filled))
 }
 
-fn print_report(r: &Report) {
+fn print_report(r: &Report, growth: Option<&Growth>) {
     for f in &r.filesystems {
         print_fs(f);
+    }
+    if let Some(g) = growth {
+        history::print(g);
     }
 
     if !r.suggestions.is_empty() {
@@ -347,7 +361,15 @@ fn print_report(r: &Report) {
 
 fn print_fs(f: &FsReport) {
     let name = f.name();
-    if f.is_btrfs() {
+    if f.drive != Drive::System {
+        let mut noun = f.drive.noun().to_string();
+        noun[..1].make_ascii_uppercase();
+        println!(
+            "{noun} \"{name}\" ({}, at {})",
+            f.fs_type,
+            f.mount_point.display()
+        );
+    } else if f.is_btrfs() {
         println!("Disk \"{name}\"");
     } else {
         println!("Disk \"{name}\" ({})", f.fs_type);

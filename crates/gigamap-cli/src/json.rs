@@ -13,6 +13,7 @@ use gigamap_core::coredumps::CoreDumpReport;
 use gigamap_core::devcaches::DevCachesReport;
 use gigamap_core::docker;
 use gigamap_core::flatpak::FlatpakReport;
+use gigamap_core::history::Growth;
 use gigamap_core::ostree::{Deployment, OsStorage};
 use gigamap_core::report::Report;
 use gigamap_core::scan::FolderUsage;
@@ -42,6 +43,15 @@ pub fn to_string_pretty<T: Serialize>(body: &T) -> Result<String> {
 pub fn print<T: Serialize>(body: &T) -> Result<()> {
     println!("{}", to_string_pretty(body)?);
     Ok(())
+}
+
+/// `gigamap report --json`: the report, plus what grew since last week.
+#[derive(Serialize)]
+pub struct ReportOutput<'a> {
+    #[serde(flatten)]
+    pub report: &'a Report,
+    /// `null` until there's an earlier report to compare with.
+    pub growth: Option<&'a Growth>,
 }
 
 #[derive(Serialize)]

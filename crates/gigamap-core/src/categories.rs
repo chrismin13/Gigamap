@@ -8,7 +8,7 @@
 //! ones (e.g. `.var/app/com.valvesoftware.Steam` inside Flatpak app data).
 
 use std::ffi::OsStr;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
@@ -133,6 +133,12 @@ pub fn fallback() -> CategoryId {
     CATEGORIES.len() - 1
 }
 
+/// Index of the category with this id.
+pub fn by_id(id: &str) -> Option<CategoryId> {
+    CATEGORIES.iter().position(|c| c.id == id)
+}
+
+#[derive(Debug, Clone)]
 pub struct Rules {
     rules: Vec<(Vec<String>, CategoryId)>,
     max_depth: usize,
@@ -162,6 +168,26 @@ impl Rules {
         }
         let max_depth = rules.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
         Self { rules, max_depth }
+    }
+
+    /// Add folders that start a category, found on this computer (e.g. a
+    /// Steam library on another drive). They win over the built-in patterns
+    /// for the same folder.
+    pub fn with_folders(mut self, folders: &[(PathBuf, CategoryId)]) -> Self {
+        let mut extra: Vec<(Vec<String>, CategoryId)> = folders
+            .iter()
+            .filter_map(|(p, id)| {
+                let comps: Option<Vec<String>> = normal_components(p, usize::MAX)
+                    .into_iter()
+                    .map(|c| c.to_str().filter(|c| *c != "*").map(str::to_owned))
+                    .collect();
+                comps.filter(|c| !c.is_empty()).map(|c| (c, *id))
+            })
+            .collect();
+        extra.append(&mut self.rules);
+        self.rules = extra;
+        self.max_depth = self.rules.iter().map(|(c, _)| c.len()).max().unwrap_or(0);
+        self
     }
 
     /// The category a directory starts, if any.

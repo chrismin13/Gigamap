@@ -101,8 +101,8 @@ Alerts
 - [ ] 👤 First public release.
 
 ## M5 Later
-- [ ] History: keep small snapshots of reports and show what grew since last week.
-- [ ] Second and external drives (e.g. Steam libraries on ext4/NTFS) in the breakdown.
+- [x] History: keep small snapshots of reports and show what grew since last week. (`gigamap history [--days N]`, a "Grew since last week" section and `growth` in `report --json`. Summaries in `~/.local/state/gigamap/history.json`: reports (CLI, and the app's unprivileged ones via the worker) add totals, categories and the biggest folders; the alerts check adds disk totals. Hourly for 2 days, daily for 2 weeks, weekly for 26 weeks. Checked on this machine with a scratch state folder. Left: show it in the GTK app; the app's unlocked (root) reports aren't recorded yet.)
+- [x] Second and external drives (e.g. Steam libraries on ext4/NTFS) in the breakdown. (Any non-system disk partition gets its own breakdown, marked `drive: second|external` (USB/memory card from sysfs); files on it count as "Your files", Steam libraries anywhere as games. Boot partitions, network shares, RAM disks and loop images skipped. Checked read-only here (no extra drives: unchanged) and with a scratch-folder host in `report::tests`. 👤 Check with a real USB drive or games disk.)
 - [ ] Bazzite Game Mode: alerts aren't visible there; show missed alerts on return to Desktop Mode.
 - [ ] bootc/composefs layout changes as Fedora adopts them.
 - [x] Find duplicate files; optional reflink dedupe (stores identical files once) for power users. (`gigamap duplicates`: size, then BLAKE3 of both ends, then of everything; hard links once; copies already sharing storage recognized via FIEMAP, so "could free" is real. `--dedupe` is the typed `DedupeFiles` action using FIDEDUPERANGE, run as the owner. Checked in a scratch folder on the btrfs home: found, deduped, contents unchanged, `btrfs fi du` shows them shared.)

@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use clap::{Args, Subcommand};
 use gigamap_core::alerts::{self, Alert, CheckReport, Settings, State};
+use gigamap_core::history;
 use gigamap_core::host::Host;
-use gigamap_core::report::human;
+use gigamap_core::report::{self, human};
 use zbus::MatchRule;
 use zbus::blocking::{Connection, MessageIterator, Proxy};
 use zbus::zvariant::Value;
@@ -129,6 +130,8 @@ pub enum AlertsAction {
 }
 
 pub fn run_check(args: CheckArgs) -> Result<()> {
+    // A one-off check (other paths or state file) stays out of the history.
+    let keep_history = args.paths.is_empty() && args.state.is_none();
     let config_path = args.config.unwrap_or_else(alerts::config_path);
     let state_path = args.state.unwrap_or_else(alerts::state_path);
 
@@ -184,6 +187,13 @@ pub fn run_check(args: CheckArgs) -> Result<()> {
             state.mark_shown(&report.alerts, now);
         }
         state.save_to(&state_path)?;
+    }
+    if (args.notify || args.record) && keep_history && !report::running_as_root() {
+        // Disk totals for "what grew since last week" between reports.
+        let snapshot = history::Snapshot::from_check(&report.watched, now);
+        if let Err(e) = history::History::record(snapshot) {
+            eprintln!("Couldn't save disk usage history: {e:#}");
+        }
     }
 
     if args.json {

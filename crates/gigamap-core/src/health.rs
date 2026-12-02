@@ -112,7 +112,20 @@ pub fn findings(f: &FsReport, suggestions: &[Suggestion]) -> Vec<Finding> {
     let mut out = Vec::new();
 
     let fill = fill(fs);
-    if fill > FULL_WARN {
+    if fill > FULL_WARN && f.drive != crate::volumes::Drive::System {
+        // A full games or backup drive is common and doesn't break the system.
+        out.push(Finding {
+            severity: Severity::Info,
+            title: format!("{} is {:.0}% full", name(f), fill * 100.0),
+            detail: format!(
+                "Only {} is left for new files on this {}. See what's biggest with \
+                 `gigamap files {}`.",
+                human(fs.free_estimate()),
+                f.drive.noun(),
+                f.mount_point.display()
+            ),
+        });
+    } else if fill > FULL_WARN {
         let mut biggest: Vec<&Suggestion> = suggestions.iter().filter(|s| s.bytes > 0).collect();
         biggest.sort_by(|a, b| b.bytes.cmp(&a.bytes));
         let todo = if biggest.is_empty() {
@@ -226,6 +239,7 @@ mod tests {
         FsReport {
             fs_type: "btrfs".into(),
             mount_point: "/".into(),
+            drive: Default::default(),
             size: fs.device_size,
             used: fs.used_on_disk(),
             free_estimate: fs.free_estimate(),

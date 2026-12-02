@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::appcaches::{self, AppCachesReport};
 use crate::btrfs::{self, BtrfsFs};
-use crate::categories::{CATEGORIES, Rules};
+use crate::categories::{self, CATEGORIES, Rules};
 use crate::containers::{self, ContainersReport};
 use crate::coredumps::{self, CoreDumpReport};
 use crate::devcaches::{self, DevCachesReport};
@@ -25,7 +25,7 @@ use crate::steam::{self, SteamReport};
 use crate::suggest::{self, Suggestion};
 use crate::users::{self, User};
 use crate::vms::{self, VmReport};
-use crate::volumes::{self, Volume};
+use crate::volumes::{self, Drive, PlainFs, Volume};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ReportOptions {
@@ -76,6 +76,10 @@ pub struct FsReport {
     /// showing most of it.
     #[serde(default)]
     pub mount_point: PathBuf,
+    /// `system` (holds the system or a home folder), `second` (another
+    /// internal disk) or `external` (USB drive, memory card).
+    #[serde(default)]
+    pub drive: Drive,
     pub fs: BtrfsFs,
     pub size: u64,
     pub used: u64,
@@ -160,9 +164,10 @@ pub struct Finding {
 
 pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<Report> {
     let all_mounts = mounts::read_mounts()?;
-    let rules = Rules::builtin();
     let privileged = rustix::process::geteuid().is_root();
     let users = users::users(host);
+    let drives = Drives::find(host, &all_mounts, &users);
+    let rules = drives.rules(host, &all_mounts, &users);
 
     let mut deployments = ostree::deployments();
 
@@ -222,6 +227,7 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
                 &rules,
                 privileged,
                 &users,
+                drives,
             )
         },
     );
@@ -312,6 +318,82 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
     Ok(report)
 }
 
+/// Which filesystems are second or external drives.
+struct Drives {
+    /// Filesystems holding the system or a home folder.
+    system: Vec<(u32, u32)>,
+    /// Second and external drives that aren't btrfs.
+    plain: Vec<PlainFs>,
+}
+
+impl Drives {
+    fn find(host: &Host, all_mounts: &[mounts::Mount], users: &[User]) -> Self {
+        Self {
+            system: volumes::system_devs(host, all_mounts, users),
+            plain: volumes::extra_drives(host, all_mounts, users),
+        }
+    }
+
+    fn btrfs_kind(&self, host: &Host, fs: &BtrfsFs) -> Drive {
+        if self.system.contains(&fs.dev) || fs.mounts.iter().all(volumes::is_boot_partition) {
+            Drive::System
+        } else {
+            volumes::drive_kind(host, &fs.devices)
+        }
+    }
+
+    /// The built-in categories, plus what this computer adds: Steam libraries
+    /// count as games wherever they are, and files on second and external
+    /// drives as the user's own (unless mounted where a category or the
+    /// system's own data is).
+    fn rules(&self, host: &Host, all_mounts: &[mounts::Mount], users: &[User]) -> Rules {
+        let base = Rules::builtin();
+        let (Some(games), Some(home)) = (categories::by_id("games"), categories::by_id("home"))
+        else {
+            return base;
+        };
+        let mut extra: Vec<(PathBuf, usize)> = Vec::new();
+        for lib in steam::library_folders(host, users) {
+            // Never claim a home folder, or a folder holding one.
+            if lib.components().count() < 3 || users.iter().any(|u| u.home.starts_with(&lib)) {
+                continue;
+            }
+            // The walk may see the library through another mount of its drive.
+            if let Some(m) = mounts::mount_of(&lib, all_mounts)
+                && let Ok(rel) = lib.strip_prefix(&m.mount_point)
+            {
+                let inside = m.root.join(rel);
+                for other in all_mounts.iter().filter(|o| o.dev == m.dev) {
+                    if let Ok(r) = inside.strip_prefix(&other.root) {
+                        extra.push((other.mount_point.join(r), games));
+                    }
+                }
+            }
+            extra.push((lib, games));
+        }
+        let system_place = |p: &std::path::Path| {
+            ["/usr", "/opt", "/etc", "/sysroot"]
+                .iter()
+                .any(|s| p.starts_with(s))
+                || (p.starts_with("/var") && !p.starts_with("/var/mnt"))
+        };
+        for m in all_mounts {
+            let extra_drive = self.plain.iter().any(|p| p.fs.dev == m.dev)
+                || (m.fs_type == "btrfs"
+                    && !self.system.contains(&m.dev)
+                    && !volumes::is_boot_partition(m));
+            if extra_drive
+                && !system_place(&m.mount_point)
+                && base.categorize(&m.mount_point) == categories::fallback()
+            {
+                extra.push((m.mount_point.clone(), home));
+            }
+        }
+        base.with_folders(&extra)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_filesystems(
     host: &Host,
     opts: ReportOptions,
@@ -320,6 +402,7 @@ fn build_filesystems(
     rules: &Rules,
     privileged: bool,
     users: &[User],
+    drives: Drives,
 ) -> Vec<FsReport> {
     let mut out: Vec<FsReport> = btrfs::discover(all_mounts)
         .into_iter()
@@ -341,6 +424,7 @@ fn build_filesystems(
             FsReport {
                 fs_type: btrfs_name(),
                 mount_point: mounts::main_mount_point(&fs.mounts),
+                drive: drives.btrfs_kind(host, &fs),
                 size: fs.device_size,
                 used: fs.used_on_disk(),
                 free_estimate: fs.free_estimate(),
@@ -355,9 +439,9 @@ fn build_filesystems(
             }
         })
         .collect();
-    // Other filesystems (ext4, xfs…) get the folder walk only.
+    // Other filesystems (ext4, xfs, NTFS…) get the folder walk only.
     let plain = volumes::plain_filesystems(host, all_mounts, users);
-    out.extend(plain.into_iter().map(|p| {
+    out.extend(plain.into_iter().chain(drives.plain).map(|p| {
         let breakdown = opts.scan.then(|| {
             let r = scan::scan(host, rules, all_mounts, p.fs.dev, progress);
             breakdown(&p.fs, r, None)
@@ -366,6 +450,7 @@ fn build_filesystems(
         FsReport {
             fs_type: p.fs_type,
             mount_point: p.mount_point,
+            drive: p.drive,
             size: p.fs.device_size,
             used: p.fs.used_on_disk(),
             free_estimate: p.available,
@@ -379,6 +464,8 @@ fn build_filesystems(
             fs: p.fs,
         }
     }));
+    // The system's disks first, then second and external drives.
+    out.sort_by_key(|f| f.drive != Drive::System);
     out
 }
 
@@ -540,5 +627,135 @@ pub fn human(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{v:.1} {}", UNITS[u])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+
+    use super::*;
+
+    fn mount(dev: (u32, u32), point: &str, fs_type: &str, source: &str) -> mounts::Mount {
+        mounts::Mount {
+            id: 0,
+            parent_id: 0,
+            dev,
+            root: "/".into(),
+            mount_point: point.into(),
+            fs_type: fs_type.into(),
+            source: source.into(),
+            options: String::new(),
+            super_options: String::new(),
+        }
+    }
+
+    /// Second and external drives are found once each (not loop images,
+    /// network shares or boot partitions), and their files counted as the
+    /// user's, a Steam library on them as games: nothing lands in "other
+    /// system data". A scratch folder stands in for the host.
+    #[test]
+    fn extra_drives_get_their_own_breakdown() {
+        let root = std::env::temp_dir().join(format!("gigamap-drives-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mk = |p: &str| fs::create_dir_all(root.join(p)).unwrap();
+        let file = |p: &str, len: usize| {
+            fs::create_dir_all(root.join(p).parent().unwrap()).unwrap();
+            fs::write(root.join(p), vec![7u8; len]).unwrap();
+        };
+        for d in [
+            "home/alice/.local/share/Steam/steamapps",
+            "home/alice/.local/share/Steam/config",
+            "boot/efi",
+            "mnt/nas",
+            "var/lib/waydroid/rootfs",
+            "run/media/alice/Backup",
+            "sys/devices/pci0000:00/0000:00:14.0/usb2/2-1/block/sdb/sdb1",
+            "sys/devices/pci0000:00/0000:00:17.0/ata2/block/sdc/sdc1",
+            "sys/class/block",
+        ] {
+            mk(d);
+        }
+        for (link, to) in [
+            ("sdb1", "pci0000:00/0000:00:14.0/usb2/2-1/block/sdb/sdb1"),
+            ("sdc1", "pci0000:00/0000:00:17.0/ata2/block/sdc/sdc1"),
+        ] {
+            symlink(
+                root.join("sys/devices").join(to),
+                root.join("sys/class/block").join(link),
+            )
+            .unwrap();
+        }
+        for d in ["sda1", "sda2", "sdb1", "sdc1", "loop0"] {
+            file(&format!("dev/{d}"), 0);
+        }
+        file("home/alice/.local/share/Steam/config/libraryfolders.vdf", 0);
+        fs::write(
+            root.join("home/alice/.local/share/Steam/config/libraryfolders.vdf"),
+            "\"libraryfolders\" { \"1\" { \"path\" \"/run/media/alice/Games/SteamLibrary\" } }",
+        )
+        .unwrap();
+        file(
+            "run/media/alice/Games/SteamLibrary/steamapps/common/Foo/game.bin",
+            256 << 10,
+        );
+        file("run/media/alice/Games/Movies/film.mkv", 128 << 10);
+
+        // The drive's second mount point shows the same files.
+        symlink(root.join("run/media/alice/Games"), root.join("mnt/data")).unwrap();
+
+        let host = Host::new(&root);
+        let users = vec![User {
+            name: "alice".into(),
+            uid: 1000,
+            home: "/home/alice".into(),
+        }];
+        let all = vec![
+            mount((8, 2), "/", "ext4", "/dev/sda2"),
+            mount((8, 1), "/boot/efi", "vfat", "/dev/sda1"),
+            mount((8, 17), "/run/media/alice/Games", "fuseblk", "/dev/sdb1"),
+            // The same drive shown a second time: walked once.
+            mount((8, 17), "/mnt/data", "fuseblk", "/dev/sdb1"),
+            mount((8, 33), "/run/media/alice/Backup", "ext4", "/dev/sdc1"),
+            mount((7, 0), "/var/lib/waydroid/rootfs", "ext4", "/dev/loop0"),
+            mount((0, 60), "/mnt/nas", "nfs4", "nas:/export"),
+            mount((0, 70), "/run/user/1000", "tmpfs", "tmpfs"),
+        ];
+
+        let drives = Drives::find(&host, &all, &users);
+        let found: Vec<_> = drives
+            .plain
+            .iter()
+            .map(|p| (p.mount_point.to_str().unwrap(), p.drive))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("/mnt/data", Drive::External),
+                ("/run/media/alice/Backup", Drive::Second),
+            ]
+        );
+
+        let rules = drives.rules(&host, &all, &users);
+        let progress = AtomicU64::new(0);
+        let scanned = scan::scan(&host, &rules, &all, (8, 17), &progress);
+        let bytes = |id: &str| scanned.categories[categories::by_id(id).unwrap()].bytes;
+        assert!(bytes("games") >= 256 << 10, "{:?}", scanned.categories);
+        assert!(bytes("home") >= 128 << 10);
+        assert!(
+            bytes("home") < 256 << 10,
+            "the game counted as the user's files"
+        );
+        assert_eq!(bytes("system"), 0);
+        // Top folders, for the breakdown and history.
+        assert!(
+            scanned
+                .folders
+                .iter()
+                .any(|f| f.path == Path::new("/mnt/data/Movies"))
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 }

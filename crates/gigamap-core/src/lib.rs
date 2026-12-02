@@ -23,6 +23,7 @@ pub mod files;
 pub mod flatpak;
 pub mod gvariant;
 pub mod health;
+pub mod history;
 pub mod host;
 pub mod keyfile;
 pub mod mounts;

@@ -528,7 +528,7 @@ fn home() -> PathBuf {
 }
 
 /// `$XDG_<var>` if set and absolute, else `~/<fallback>`.
-fn xdg(var: &str, fallback: &str) -> PathBuf {
+pub(crate) fn xdg(var: &str, fallback: &str) -> PathBuf {
     match std::env::var_os(var) {
         Some(p) if Path::new(&p).is_absolute() => PathBuf::from(p),
         _ => home().join(fallback),
@@ -543,7 +543,7 @@ pub fn state_path() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state").join("gigamap/alerts.json")
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(
             serde_json::from_str(&text).with_context(|| format!("reading {}", path.display()))?,
@@ -554,7 +554,7 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>> {
 }
 
 /// Write via a temporary file and rename, so a crash never leaves half a file.
-fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let dir = path.parent().context("no parent folder")?;
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));

@@ -137,6 +137,23 @@ pub fn analyze(host: &Host, users: &[User]) -> SteamReport {
     SteamReport { installs }
 }
 
+/// Every Steam library folder (host paths, links resolved), without measuring
+/// anything: a few small files read. The breakdown counts them as games,
+/// also on other drives.
+pub fn library_folders(host: &Host, users: &[User]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for u in users {
+        for (root, _) in roots(host, u) {
+            for p in library_paths(host, &root) {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Steam's own folders in a user's home, links resolved, no duplicates.
 fn roots(host: &Host, u: &User) -> Vec<(PathBuf, bool)> {
     let mut out: Vec<(PathBuf, bool)> = Vec::new();

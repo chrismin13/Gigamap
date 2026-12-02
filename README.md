@@ -21,19 +21,21 @@ gigamap duplicates [folder]  # identical files among your own (--min-size, --cro
 gigamap duplicates --dedupe  # store them once on btrfs/XFS; deletes nothing (--apply does it)
 gigamap check [--notify]  # quick disk-space check (no scan); --notify sends desktop alerts
 gigamap alerts [enable|disable|set]  # configure alerts and their 30-minute user timer
+gigamap history [--days N]  # what grew since last week (from earlier reports)
 ```
 
 `--root` and root cleanups only ask for your password if `gigamap` is installed where only root can change it (e.g. `sudo install -m 755 target/release/gigamap /usr/local/bin/`). A copy you own is refused: any program could swap it and gain root. `sudo gigamap …` always works.
 
 ### JSON output
 
-Every command accepts `--json` (`report`, `inspect`, `clean`, `files`, `duplicates`, `check`, `alerts`):
+Every command accepts `--json` (`report`, `inspect`, `clean`, `files`, `duplicates`, `check`, `alerts`, `history`):
 
 ```sh
 gigamap report --json | jq '{version, used: .filesystems[0].used, free: .filesystems[0].free_estimate}'
 gigamap inspect flatpak --json | jq '.suggestions[] | {kind, bytes}'
 gigamap clean --json | jq '.suggestions[] | {kind, risk, bytes}'
 gigamap files ~/Downloads --largest -n 5 --json | jq '.largest[] | {bytes, path}'
+gigamap report --json | jq '.growth.categories[]? | select(.change > 0) | {id, change}'
 ```
 
 Every output is a JSON object with a top-level `"version"` integer (currently `1`). New fields may be added under the same version; removing or renaming a field, or changing its type, bumps `version`.
@@ -55,6 +57,8 @@ scripts/flatpak.sh                 # build the Flatpak bundle (needs org.flatpak
 - `gigamap-core`: all the logic, no GUI and no C libraries. `gigamap-cli`: the `gigamap` command. `gigamap-gtk`: the app (gtk4-rs, Blueprint layouts); it runs `gigamap worker` on the host, also from inside a Flatpak (`flatpak-spawn --host`).
 - Exact sizes (root only) come from sampling random disk locations and asking btrfs which files use them, like btdu. This covers compression, shared copies and hidden snapshots.
 - Root work happens in `gigamap worker`, started with `pkexec` and spoken to over stdin/stdout. It only accepts a fixed set of typed requests and exits when the app closes.
+- Second and external drives (USB drives, disks in `/mnt`…, any filesystem) get their own breakdown from the folder walk; Steam libraries on them count as games. Network shares, RAM disks and loop-mounted images are skipped.
+- History: each full report saves a small summary (totals, categories, biggest folders) in `~/.local/state/gigamap/history.json`, and the alerts check adds disk totals; thinned out over time, gone after half a year.
 - Cleanups are typed actions that are re-checked right before running. Your own files are changed as you, never as root. Personal data goes to the Trash instead of being deleted.
 
 ## Privacy

@@ -324,14 +324,32 @@ fn handle(
                 }),
             };
             match with_progress(send, |p| report::build(&Host::default(), opts, p)) {
-                Ok(report) => Response::Report {
-                    report: Box::new(report),
-                },
+                Ok(report) => {
+                    // The app's own reports, as the user, go into their
+                    // history too (the CLI records the ones it gets).
+                    if scan && !report.privileged && !report::running_as_root() {
+                        record_history(&report);
+                    }
+                    Response::Report {
+                        report: Box::new(report),
+                    }
+                }
                 Err(e) => error(e),
             }
         }
     };
     send(&response)
+}
+
+/// Add a report's summary to the user's history; a failure only loses it.
+fn record_history(report: &Report) {
+    let Ok(now) = crate::alerts::now_secs() else {
+        return;
+    };
+    let all_mounts = crate::mounts::read_mounts().unwrap_or_default();
+    let snapshot =
+        crate::history::Snapshot::from_report(report, &Host::default(), &all_mounts, now);
+    let _ = crate::history::History::record(snapshot);
 }
 
 /// Run `work`, sending its progress every 200 ms meanwhile.
