@@ -17,6 +17,7 @@ use gigamap_core::suggest::{Risk, Suggestion};
 use gigamap_core::worker::{self, Launcher, Worker};
 
 mod files;
+mod json;
 
 #[derive(Parser)]
 #[command(
@@ -61,6 +62,9 @@ enum Command {
         /// Don't ask for confirmation
         #[arg(long, short)]
         yes: bool,
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Serve privileged requests on stdin/stdout (started by the app via pkexec)
     #[command(hide = true)]
@@ -72,6 +76,9 @@ enum Command {
         /// Show every folder instead of the largest ones
         #[arg(long)]
         all: bool,
+        /// Print machine-readable JSON
+        #[arg(long)]
+        json: bool,
     },
     /// List the biggest and oldest single files (default: your home folder)
     Files(files::FilesArgs),
@@ -98,7 +105,8 @@ fn main() -> Result<()> {
             items,
             apply,
             yes,
-        } => clean(kind, items, apply, yes, how)?,
+            json,
+        } => clean(kind, items, apply, yes, json, how)?,
         Command::Files(args) => files::run(args, how.elevate)?,
         Command::Worker => {
             worker::serve(std::io::stdin().lock(), std::io::stdout())?;
@@ -106,16 +114,24 @@ fn main() -> Result<()> {
         Command::Report { json, no_scan } => {
             let report = build_report(!no_scan, how)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
+                json::print(&report)?;
             } else {
                 print_report(&report);
             }
         }
-        Command::Inspect { category, all } => {
+        Command::Inspect {
+            category,
+            all,
+            json,
+        } => {
             let Some(id) = category else {
-                println!("Categories:");
-                for c in CATEGORIES {
-                    println!("  {:<14} {}", c.id, c.name);
+                if json {
+                    json::print(&json::categories())?;
+                } else {
+                    println!("Categories:");
+                    for c in CATEGORIES {
+                        println!("  {:<14} {}", c.id, c.name);
+                    }
                 }
                 return Ok(());
             };
@@ -123,7 +139,11 @@ fn main() -> Result<()> {
                 anyhow::bail!("unknown category '{id}'; run `gigamap inspect` to list them");
             };
             let report = build_report(true, how)?;
-            print_inspect(&report, cat.id, all);
+            if json {
+                json::print(&json::inspect(&report, cat.id))?;
+            } else {
+                print_inspect(&report, cat.id, all);
+            }
         }
     }
     Ok(())
@@ -620,25 +640,8 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
         println!();
     }
 
-    let prefixes: &[&str] = match id {
-        "flatpak" => &["flatpak-"],
-        "flatpak-data" => &["flatpak-", "browser-caches"],
-        "containers" => &["container-", "docker-"],
-        "caches" => &["user-caches", "dev-", "browser-caches"],
-        "home" => &["dev-"],
-        "homebrew" => &["dev-homebrew"],
-        "games" => &["steam-"],
-        "trash" => &["empty-trash"],
-        "logs" => &["journal-", "crash-dumps"],
-        "vms" => &["vm-"],
-        "os" => &["os-"],
-        "snapshots" => &["snapshots"],
-        _ => &[],
-    };
-    let related: Vec<Suggestion> = r
-        .suggestions
-        .iter()
-        .filter(|s| prefixes.iter().any(|p| s.kind.starts_with(p)))
+    let related: Vec<Suggestion> = json::related_suggestions(r, id)
+        .into_iter()
         .cloned()
         .collect();
     if !related.is_empty() {
@@ -1493,7 +1496,14 @@ fn effect(freed: u64, to_trash: u64) -> String {
     }
 }
 
-fn clean(kind: Option<String>, picks: Vec<String>, apply: bool, yes: bool, how: How) -> Result<()> {
+fn clean(
+    kind: Option<String>,
+    picks: Vec<String>,
+    apply: bool,
+    yes: bool,
+    as_json: bool,
+    how: How,
+) -> Result<()> {
     let is_root = report::running_as_root();
     // Finding snapshots needs root, so that kind always asks for it.
     let elevate = how.elevate || (kind.as_deref() == Some("snapshots") && !is_root);
@@ -1509,6 +1519,12 @@ fn clean(kind: Option<String>, picks: Vec<String>, apply: bool, yes: bool, how: 
         &mut worker,
     )?;
     let Some(kind) = kind else {
+        if as_json {
+            return json::print(&json::CleanList {
+                privileged: report.privileged,
+                suggestions: &report.suggestions,
+            });
+        }
         if report.suggestions.is_empty() {
             println!("Nothing worth cleaning up right now.");
             return Ok(());
@@ -1555,11 +1571,14 @@ fn clean(kind: Option<String>, picks: Vec<String>, apply: bool, yes: bool, how: 
     let me = current_user();
     let host = Host::default();
     let mut runnable = Vec::new();
-    println!("{}", sugg.title);
-    for line in wrap(&sugg.detail, 74) {
-        println!("  {line}");
+    let mut planned_steps = Vec::new();
+    if !as_json {
+        println!("{}", sugg.title);
+        for line in wrap(&sugg.detail, 74) {
+            println!("  {line}");
+        }
+        println!();
     }
-    println!();
     for a in &sugg.actions {
         let ok_here = match a.runner() {
             Runner::Root => true, // locally if root, else via the worker
@@ -1571,20 +1590,61 @@ fn clean(kind: Option<String>, picks: Vec<String>, apply: bool, yes: bool, how: 
         };
         match planned {
             Ok(p) => {
-                print_plan(&p);
-                if ok_here {
-                    runnable.push(p);
-                } else if let Runner::User(u) = &p.runner {
-                    println!("      skipped: these are {u}'s files; {u} can clean them");
+                let skipped = (!ok_here)
+                    .then(|| match &p.runner {
+                        Runner::User(u) => format!("these are {u}'s files; {u} can clean them"),
+                        Runner::Root => String::new(),
+                    })
+                    .filter(|s| !s.is_empty());
+                if !as_json {
+                    print_plan(&p);
+                    if let Some(reason) = &skipped {
+                        println!("      skipped: {reason}");
+                    }
+                    println!();
                 }
+                if ok_here {
+                    runnable.push(p.clone());
+                }
+                planned_steps.push(json::PlannedStep {
+                    plan: Some(p),
+                    runnable: ok_here,
+                    skipped,
+                    error: None,
+                });
             }
-            Err(e) => println!("  can't prepare this step: {e:#}"),
+            Err(e) => {
+                let msg = format!("{e:#}");
+                if !as_json {
+                    println!("  can't prepare this step: {msg}");
+                    println!();
+                }
+                planned_steps.push(json::PlannedStep {
+                    plan: None,
+                    runnable: false,
+                    skipped: None,
+                    error: Some(msg),
+                });
+            }
         }
-        println!();
     }
     let total: u64 = runnable.iter().map(|p| p.bytes).sum();
     let to_trash: u64 = runnable.iter().map(|p| p.trash_bytes).sum();
+    let make_json = |applied: bool, outcomes: Option<Vec<json::ApplyEntry>>| json::CleanRun {
+        kind: sugg.kind.clone(),
+        title: sugg.title.clone(),
+        detail: sugg.detail.clone(),
+        risk: sugg.risk,
+        applied,
+        bytes: total,
+        trash_bytes: to_trash,
+        plans: planned_steps,
+        outcomes,
+    };
     if !apply {
+        if as_json {
+            return json::print(&make_json(false, None));
+        }
         if kind == "snapshots" && picks.is_empty() {
             println!(
                 "Nothing has been deleted. Pick snapshots by ID to delete them: \
@@ -1599,6 +1659,9 @@ fn clean(kind: Option<String>, picks: Vec<String>, apply: bool, yes: bool, how: 
         return Ok(());
     }
     if runnable.iter().all(|p| p.steps.is_empty()) {
+        if as_json {
+            return json::print(&make_json(true, Some(Vec::new())));
+        }
         println!("Nothing to do.");
         return Ok(());
     }
@@ -1614,11 +1677,15 @@ fn clean(kind: Option<String>, picks: Vec<String>, apply: bool, yes: bool, how: 
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            if as_json {
+                return json::print(&make_json(false, None));
+            }
             println!("Cancelled.");
             return Ok(());
         }
     }
 
+    let mut outcomes = Vec::new();
     for p in runnable.iter().filter(|p| !p.steps.is_empty()) {
         let outcome = if p.runner == Runner::Root && !is_root {
             if worker.is_none() {
@@ -1630,22 +1697,44 @@ fn clean(kind: Option<String>, picks: Vec<String>, apply: bool, yes: bool, how: 
         };
         match outcome {
             Ok(o) => {
-                for r in &o.results {
-                    if let Some(m) = &r.message {
-                        println!("  ✗ {m}");
+                if !as_json {
+                    for r in &o.results {
+                        if let Some(m) = &r.message {
+                            println!("  ✗ {m}");
+                        }
+                    }
+                    let mark = if o.ok() { "✓" } else { "⚠" };
+                    println!("{mark} {}", o.plan.title);
+                    if o.plan.trash_bytes > 0 && o.results.iter().any(|r| r.ok) {
+                        println!(
+                            "  Restore it from the Trash if you need it; empty the trash to \
+                             free the space."
+                        );
                     }
                 }
-                let mark = if o.ok() { "✓" } else { "⚠" };
-                println!("{mark} {}", o.plan.title);
-                if o.plan.trash_bytes > 0 && o.results.iter().any(|r| r.ok) {
-                    println!(
-                        "  Restore it from the Trash if you need it; empty the trash to \
-                         free the space."
-                    );
-                }
+                outcomes.push(json::ApplyEntry {
+                    title: o.plan.title.clone(),
+                    ok: o.ok(),
+                    outcome: Some(o),
+                    error: None,
+                });
             }
-            Err(e) => println!("✗ {}: {e:#}", p.title),
+            Err(e) => {
+                let msg = format!("{e:#}");
+                if !as_json {
+                    println!("✗ {}: {msg}", p.title);
+                }
+                outcomes.push(json::ApplyEntry {
+                    title: p.title.clone(),
+                    ok: false,
+                    outcome: None,
+                    error: Some(msg),
+                });
+            }
         }
+    }
+    if as_json {
+        json::print(&make_json(true, Some(outcomes)))?;
     }
     Ok(())
 }

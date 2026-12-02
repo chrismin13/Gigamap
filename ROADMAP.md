@@ -64,7 +64,7 @@ More things that use space
 
 Reach
 - [x] Regular distros: `/home` paths; non-btrfs main disk in walk-only mode. ✔ Run inside a Fedora Workstation container.
-- [ ] Stable `--json` for every command, shown by example in README.
+- [x] Stable `--json` for every command, shown by example in README.
 
 ## M3 GTK app (GTK4 + libadwaita)
 Build and ship pipeline first

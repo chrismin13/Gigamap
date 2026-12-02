@@ -1,6 +1,6 @@
 # Gigamap
 
-See where your disk space went and get it back, on atomic Linux (Fedora Silverblue/Kinoite, Bazzite, Universal Blue).
+See where your disk space went and get it back, on atomic Linux (Fedora Silverblue/Kinoite, Bazzite, Universal Blue) and regular distros.
 
 On these systems `df` and `du` miss a lot: snapshots, OS versions, Flatpak runtimes and containers hide or double-count space. Gigamap gives one breakdown that adds up to what the disk really uses, then helps clean up safely.
 
@@ -20,6 +20,19 @@ gigamap files [folder]    # biggest and oldest single files (--unused, -n, --min
 ```
 
 `--root` and root cleanups only ask for your password if `gigamap` is installed where only root can change it (e.g. `sudo install -m 755 target/release/gigamap /usr/local/bin/`). A copy you own is refused: any program could swap it and gain root. `sudo gigamap …` always works.
+
+### JSON output
+
+Every command accepts `--json` (`report`, `inspect`, `clean`, `files`):
+
+```sh
+gigamap report --json | jq '{version, used: .filesystems[0].used, free: .filesystems[0].free_estimate}'
+gigamap inspect flatpak --json | jq '.suggestions[] | {kind, bytes}'
+gigamap clean --json | jq '.suggestions[] | {kind, risk, bytes}'
+gigamap files ~/Downloads --largest -n 5 --json | jq '.largest[] | {bytes, path}'
+```
+
+Every output is a JSON object with a top-level `"version"` integer (currently `1`). New fields may be added under the same version; removing or renaming a field, or changing its type, bumps `version`.
 
 ## Development
 

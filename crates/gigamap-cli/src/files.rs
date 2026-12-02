@@ -82,7 +82,7 @@ pub fn run(a: FilesArgs, elevate: bool) -> Result<()> {
     })?;
 
     if a.json {
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        super::json::print(&result)?;
     } else {
         print(&result, &opts);
     }

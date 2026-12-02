@@ -352,6 +352,7 @@ dependencies = [
  "anyhow",
  "clap",
  "gigamap-core",
+ "serde",
  "serde_json",
 ]
 
