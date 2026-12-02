@@ -36,6 +36,13 @@ pub struct Volume {
     pub bytes: u64,
     /// Containers that mount it.
     pub used_by: Vec<String>,
+    /// Exact on-disk size and what deleting it frees, when measured
+    /// (needs root; see [`crate::exact`]).
+    #[serde(default)]
+    pub exact: Option<crate::exact::Exact>,
+    /// Host path of the volume's directory.
+    #[serde(skip)]
+    pub(crate) dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,11 +264,12 @@ fn read_disk(root: &Path, driver: &str, store: &mut Store) {
     let meta = root.join("image").join(driver);
     let layerdb = meta.join("layerdb/sha256");
 
-    // Layers by chain id: (parent chain id, diff id, folder).
+    // Layers by chain id: (parent chain id, diff id, local folder, host folder).
     struct Layer {
         parent: Option<String>,
         diff: String,
         dir: PathBuf,
+        host_dir: PathBuf,
     }
     let mut layers: HashMap<String, Layer> = HashMap::new();
     for e in fs::read_dir(&layerdb).into_iter().flatten().flatten() {
@@ -278,6 +286,7 @@ fn read_disk(root: &Path, driver: &str, store: &mut Store) {
                 parent: read(&p.join("parent")),
                 diff,
                 dir: layer_dir(root, driver, &cache),
+                host_dir: layer_dir(&store.path, driver, &cache),
             },
         );
     }
@@ -353,19 +362,22 @@ fn read_disk(root: &Path, driver: &str, store: &mut Store) {
         })
         .collect();
     // A container's own writable layer, and its folder (settings, logs).
-    let container_dirs: Vec<Vec<PathBuf>> = containers
+    let (container_dirs, container_host_dirs): (Vec<Vec<PathBuf>>, Vec<Vec<PathBuf>>) = containers
         .iter()
         .map(|c| {
             let mut dirs = vec![root.join("containers").join(&c.id)];
+            let mut hdirs = vec![store.path.join("containers").join(&c.id)];
             if let Some(m) = read(&meta.join("layerdb/mounts").join(&c.id).join("mount-id"))
                 .filter(|m| !m.contains('/') && !m.starts_with('.'))
             {
                 dirs.push(layer_dir(root, driver, &m));
                 dirs.push(layer_dir(root, driver, &format!("{m}-init")));
+                hdirs.push(layer_dir(&store.path, driver, &m));
+                hdirs.push(layer_dir(&store.path, driver, &format!("{m}-init")));
             }
-            dirs
+            (dirs, hdirs)
         })
-        .collect();
+        .unzip();
 
     let layer_sizes: HashMap<&str, Usage> = layers
         .par_iter()
@@ -390,7 +402,8 @@ fn read_disk(root: &Path, driver: &str, store: &mut Store) {
     store.containers = containers
         .iter()
         .zip(&container_dirs)
-        .map(|(c, dirs)| {
+        .zip(container_host_dirs)
+        .map(|((c, dirs), hdirs)| {
             let us: Vec<Usage> = dirs.par_iter().map(|d| du::usage(d, 1)).collect();
             Container {
                 id: c.id.clone(),
@@ -403,6 +416,8 @@ fn read_disk(root: &Path, driver: &str, store: &mut Store) {
                 kind: ContainerKind::Plain,
                 bytes: us.iter().map(|u| u.bytes).sum(),
                 complete: us.iter().all(Usage::complete),
+                exact: None,
+                dirs: hdirs,
             }
         })
         .collect();
@@ -421,6 +436,16 @@ fn read_disk(root: &Path, driver: &str, store: &mut Store) {
                 .iter()
                 .filter(|c| &c.image == id)
                 .map(container_name)
+                .collect(),
+            exact: None,
+            layer_dirs: chain
+                .iter()
+                .filter_map(|l| layers.get(l).map(|x| x.host_dir.clone()))
+                .collect(),
+            unique_layer_dirs: chain
+                .iter()
+                .filter(|l| refs.get(l.as_str()) == Some(&1))
+                .filter_map(|l| layers.get(l).map(|x| x.host_dir.clone()))
                 .collect(),
         })
         .collect();
@@ -443,6 +468,8 @@ fn read_disk(root: &Path, driver: &str, store: &mut Store) {
                     })
                     .map(container_name)
                     .collect(),
+                exact: None,
+                dir: Some(store.path.join("volumes").join(&name)),
                 name,
             }
         })
@@ -654,6 +681,9 @@ fn apply_df(df: Df, store: &mut Store) {
                 .filter(|c| c.image_id == i.id)
                 .map(cname)
                 .collect(),
+            exact: None,
+            layer_dirs: Vec::new(),
+            unique_layer_dirs: Vec::new(),
             id: i.id,
         })
         .collect();
@@ -672,6 +702,8 @@ fn apply_df(df: Df, store: &mut Store) {
                 })
                 .map(cname)
                 .collect(),
+            exact: None,
+            dir: Some(store.path.join("volumes").join(&v.name)),
             name: v.name,
         })
         .collect();
@@ -691,6 +723,8 @@ fn apply_df(df: Df, store: &mut Store) {
             kind: ContainerKind::Plain,
             bytes: pos(c.size_rw),
             complete: true,
+            exact: None,
+            dirs: Vec::new(),
         })
         .collect();
 }

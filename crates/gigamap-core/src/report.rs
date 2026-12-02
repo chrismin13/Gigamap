@@ -290,7 +290,7 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
         .collect();
     findings.extend(os_storage.iter().flat_map(ostree::findings));
 
-    Ok(Report {
+    let mut report = Report {
         filesystems,
         other_volumes,
         deployments,
@@ -307,7 +307,9 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
         app_caches,
         suggestions,
         privileged,
-    })
+    };
+    crate::exact::fill(host, &all_mounts, &rules, &mut report);
+    Ok(report)
 }
 
 fn build_filesystems(

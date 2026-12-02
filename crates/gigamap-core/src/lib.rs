@@ -16,6 +16,7 @@ pub mod coredumps;
 pub mod devcaches;
 pub mod docker;
 pub mod du;
+pub mod exact;
 pub mod files;
 pub mod flatpak;
 pub mod gvariant;

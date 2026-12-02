@@ -49,6 +49,10 @@ pub struct Deployment {
     pub serial: u32,
     /// Disk usage, when it was measured.
     pub size: Option<VersionSize>,
+    /// Exact on-disk usage and what removing it frees, when measured
+    /// (needs root; see [`crate::exact`]).
+    #[serde(default)]
+    pub exact: Option<crate::exact::Exact>,
 }
 
 impl Deployment {
@@ -124,6 +128,29 @@ pub struct OsStorage {
 }
 
 impl OsStorage {
+    /// Group bitmask of the ostree repo object at `rel` (relative to
+    /// `repo/objects/`, e.g. `ab/cdef….file`). Bit `i` = deployment `i`, higher
+    /// bits = non-version holders.
+    pub(crate) fn object_mask(&self, rel: &Path) -> Option<u64> {
+        if self.error.is_some() || self.local.is_empty() {
+            return None;
+        }
+        self.usage.object_mask(rel)
+    }
+
+    /// True if per-object usage details were measured in this process.
+    pub(crate) fn has_details(&self) -> bool {
+        self.error.is_none() && !self.local.is_empty()
+    }
+
+    /// Folder with the version's file index (composefs image), as a host path.
+    pub(crate) fn backing_dir(d: &Deployment) -> PathBuf {
+        PathBuf::from(format!(
+            "/sysroot/ostree/deploy/{}/backing/{}.{}",
+            d.osname, d.checksum, d.serial
+        ))
+    }
+
     /// What removing the deployments at `indexes` together would free:
     /// (main disk, /boot). Only known in the process that measured it (the
     /// details aren't sent over the worker protocol); zero elsewhere.
@@ -197,6 +224,7 @@ fn parse_status(v: &Value) -> Option<Vec<Deployment>> {
                     checksum,
                     serial: d.get("serial").and_then(Value::as_u64).unwrap_or(0) as u32,
                     size: None,
+                    exact: None,
                 }
             })
             .collect(),
@@ -550,10 +578,7 @@ pub fn findings(storage: &OsStorage) -> Vec<Finding> {
 /// A version's own files outside the shared store.
 fn local_bytes(host: &Host, d: &Deployment) -> u64 {
     let dir = host.path(&d.dir());
-    let backing = host.path(Path::new(&format!(
-        "/sysroot/ostree/deploy/{}/backing/{}.{}",
-        d.osname, d.checksum, d.serial
-    )));
+    let backing = host.path(&OsStorage::backing_dir(d));
     [dir.join("etc"), dir.join(".ostree.cfs"), backing]
         .iter()
         .map(|p| du::usage(p, 1).exclusive_bytes)
@@ -782,6 +807,7 @@ mod tests {
             base_checksum: None,
             serial: 0,
             size: None,
+            exact: None,
         }
     }
 

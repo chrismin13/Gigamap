@@ -205,9 +205,28 @@ pub struct RepoUsage {
     /// Objects some commit names that aren't in the repository (partial
     /// downloads). Not counted anywhere.
     pub missing_objects: u64,
+    /// Per-object group bitmask, for exact measurement ([`crate::exact`]).
+    #[serde(skip)]
+    masks: HashMap<Key, u64>,
 }
 
 impl RepoUsage {
+    /// Group bitmask of the object at `rel` (e.g. `ab/cdef….file` under
+    /// `objects/`), or `None` if `rel` isn't a known object.
+    pub(crate) fn object_mask(&self, rel: &Path) -> Option<u64> {
+        let mut comps = rel.components();
+        let prefix = comps.next()?.as_os_str().to_str()?;
+        let file = comps.next()?.as_os_str().to_str()?;
+        if prefix.len() != 2 || comps.next().is_some() {
+            return None;
+        }
+        let (rest, ext) = file.split_once('.')?;
+        let key = (
+            parse_csum(&format!("{prefix}{rest}"))?,
+            Kind::from_ext(ext)?,
+        );
+        self.masks.get(&key).copied()
+    }
     /// Bytes freed if every group in `set` (a bit mask) went away.
     pub fn frees(&self, set: u64) -> u64 {
         self.by_mask
@@ -301,6 +320,7 @@ pub fn usage(repo: &Path, groups: &[Vec<Csum>]) -> Result<RepoUsage> {
         total_bytes: total,
         by_mask,
         missing_objects: missing,
+        masks,
     })
 }
 

@@ -90,6 +90,10 @@ pub struct FolderUsage {
     /// True for the files sitting directly in a category's top folder, in
     /// which case `path` is that top folder.
     pub loose_files: bool,
+    /// Exact on-disk size and what deleting it frees, when measured
+    /// (needs root; see [`crate::exact`]).
+    #[serde(default)]
+    pub exact: Option<crate::exact::Exact>,
 }
 
 struct FolderAcc {
@@ -178,6 +182,7 @@ pub fn scan(
                 bytes: e.bytes,
                 files: e.files,
                 loose_files: e.loose,
+                exact: None,
             }
         })
         .filter(|f| f.bytes > 0)

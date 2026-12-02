@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::ffi::CString;
+use std::fmt;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -79,6 +80,43 @@ pub struct SampleResult {
     /// subvolume being deleted).
     pub unresolved_bytes: u64,
     pub elapsed: Duration,
+    /// What each sample hit, for measuring single items afterwards
+    /// ([`crate::exact`]). Only in the process that sampled.
+    #[serde(skip)]
+    pub hits: Option<Arc<Samples>>,
+}
+
+/// The files each sample landed in, grouped: samples that hit the same
+/// files (e.g. different parts of one big file) are stored once, with a count.
+#[derive(Default)]
+pub struct Samples {
+    /// The filesystem (device number).
+    pub dev: (u32, u32),
+    /// All samples, including those that landed on free space.
+    pub samples: u64,
+    /// Samples that landed on data (used to scale `bytes_per_sample`).
+    pub used_samples: u64,
+    /// Size of the data area the samples were drawn from.
+    pub chunk_bytes: u64,
+    /// On-disk bytes one sample stands for.
+    pub bytes_per_sample: f64,
+    /// Each file a sample hit: its host paths, one per hard link. `None`
+    /// for a path that isn't visible (a snapshot that isn't mounted). Empty
+    /// if the file couldn't be named.
+    pub files: Vec<Box<[Option<PathBuf>]>>,
+    /// Each set of files (indexes into `files`) that shared the data a
+    /// sample hit, and how many samples hit it.
+    pub hits: Vec<(Box<[u32]>, u64)>,
+}
+
+impl fmt::Debug for Samples {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Samples")
+            .field("dev", &self.dev)
+            .field("files", &self.files.len())
+            .field("hits", &self.hits.len())
+            .finish()
+    }
 }
 
 /// Pseudo-category for references that couldn't be resolved to a path.
@@ -198,6 +236,28 @@ pub fn sample(
         .collect();
     subvolumes.sort_by(|a, b| b.bytes.cmp(&a.bytes));
 
+    // Number each file that was hit, for the item measurement.
+    let mut index: HashMap<Ref, u32> = HashMap::new();
+    let mut files = Vec::new();
+    for (rf, r) in ctx.cache {
+        index.insert(rf, files.len() as u32);
+        files.push(r.paths.clone());
+    }
+    let hits = acc
+        .sets
+        .into_iter()
+        .map(|(refs, n)| (refs.iter().map(|r| index[r]).collect(), n))
+        .collect();
+    let hits = Samples {
+        dev: fs.dev,
+        samples: acc.samples,
+        used_samples: used,
+        chunk_bytes: total,
+        bytes_per_sample,
+        files,
+        hits,
+    };
+
     Ok(SampleResult {
         samples: acc.samples,
         used_samples: used,
@@ -206,6 +266,7 @@ pub fn sample(
         subvolumes,
         unresolved_bytes: (acc.unresolved * bytes_per_sample) as u64,
         elapsed: start.elapsed(),
+        hits: Some(Arc::new(hits)),
     })
 }
 
@@ -309,8 +370,15 @@ struct Ctx<'a> {
     roots: &'a [ScanRoot],
     subvols: &'a HashMap<u64, Subvol>,
     snapshots: CategoryId,
-    /// Category of each path of an inode (one entry per hard link).
-    cache: DashMap<Ref, Arc<[CategoryId]>>,
+    /// Each inode's paths and their categories.
+    cache: DashMap<Ref, Arc<Resolved>>,
+}
+
+/// An inode's paths (one per hard link) and the category of each. Empty if
+/// it couldn't be named.
+struct Resolved {
+    cats: Box<[CategoryId]>,
+    paths: Box<[Option<PathBuf>]>,
 }
 
 #[derive(Default)]
@@ -322,6 +390,8 @@ struct Acc {
     cats: Vec<(f64, u64)>,
     /// Per subvolume: (evenly split samples, exclusive samples).
     subvols: HashMap<u64, (f64, u64)>,
+    /// Samples per set of references (sorted), for item measurement.
+    sets: HashMap<Box<[Ref]>, u64>,
 }
 
 impl Acc {
@@ -340,6 +410,9 @@ impl Acc {
             let e = self.subvols.entry(k).or_default();
             e.0 += v.0;
             e.1 += v.1;
+        }
+        for (k, n) in o.sets {
+            *self.sets.entry(k).or_default() += n;
         }
     }
 }
@@ -367,6 +440,7 @@ impl Ctx<'_> {
         let mut bufs = Buffers::default();
         let mut refs = Vec::new();
         let mut entries: Vec<(CategoryId, u64)> = Vec::new();
+        let mut key: Vec<Ref> = Vec::new();
         let mut errors = 0u64;
 
         while acc.samples < max && (!acc.samples.is_multiple_of(64) || Instant::now() < deadline) {
@@ -390,13 +464,24 @@ impl Ctx<'_> {
                 continue;
             }
 
+            key.clear();
+            key.extend_from_slice(&refs);
+            key.sort_unstable_by_key(|r| (r.root, r.inum));
+            key.dedup();
+            match acc.sets.get_mut(&key[..]) {
+                Some(n) => *n += 1,
+                None => {
+                    acc.sets.insert(key.clone().into_boxed_slice(), 1);
+                }
+            }
+
             entries.clear();
             for &rf in &refs {
-                let cats = self.categories_of(rf, &mut bufs);
-                if cats.is_empty() {
+                let r = self.resolve(rf, &mut bufs);
+                if r.cats.is_empty() {
                     entries.push((UNRESOLVED, rf.root));
                 }
-                entries.extend(cats.iter().map(|&c| (c, rf.root)));
+                entries.extend(r.cats.iter().map(|&c| (c, rf.root)));
             }
 
             // Live files win over snapshots; split the rest evenly.
@@ -431,26 +516,28 @@ impl Ctx<'_> {
         Ok(acc)
     }
 
-    fn categories_of(&self, rf: Ref, bufs: &mut Buffers) -> Arc<[CategoryId]> {
+    fn resolve(&self, rf: Ref, bufs: &mut Buffers) -> Arc<Resolved> {
         if let Some(c) = self.cache.get(&rf) {
             return c.clone();
         }
-        let cats: Arc<[CategoryId]> = match self.subvols.get(&rf.root) {
-            None => Arc::from([]),
+        let paths: Box<[Option<PathBuf>]> = match self.subvols.get(&rf.root) {
+            None => Box::new([]),
             Some(sv) => ioc::ino_paths(sv.fd.as_fd(), rf.inum, bufs)
                 .unwrap_or_default()
                 .iter()
-                .map(|p| {
-                    let fs_path = sv.path.join(p);
-                    match to_host(self.roots, &fs_path) {
-                        Some(h) => self.rules.categorize(&h),
-                        None => self.snapshots,
-                    }
-                })
+                .map(|p| to_host(self.roots, &sv.path.join(p)))
                 .collect(),
         };
-        self.cache.insert(rf, cats.clone());
-        cats
+        let cats = paths
+            .iter()
+            .map(|h| {
+                h.as_ref()
+                    .map_or(self.snapshots, |h| self.rules.categorize(h))
+            })
+            .collect();
+        let r = Arc::new(Resolved { cats, paths });
+        self.cache.insert(rf, r.clone());
+        r
     }
 }
 

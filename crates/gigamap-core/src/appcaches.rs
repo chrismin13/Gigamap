@@ -159,6 +159,10 @@ pub struct NamedCache {
     pub in_user_cache: bool,
     /// The app is running right now (for this user).
     pub running: bool,
+    /// Exact on-disk size and what deleting it frees, when measured
+    /// (needs root; see [`crate::exact`]).
+    #[serde(default)]
+    pub exact: Option<crate::exact::Exact>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -202,6 +206,7 @@ fn user_caches(
                 bytes,
                 in_user_cache,
                 running,
+                exact: None,
             });
         }
     };

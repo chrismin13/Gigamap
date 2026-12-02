@@ -11,6 +11,9 @@
 # snapshots aren't):
 #   home/b.bin, home/b-copy.bin  200M random, reflinked (stored once)
 #   home/c.bin                   100M random, only in home
+#   home/shared-a/f.bin,
+#   home/shared-b/f.bin          64M random, reflinked across two folders
+#   home/only/d.bin              32M random, only in home/only
 #   snapshots/home-1             read-only snapshot taken when home also had
 #                                a.bin (300M random), since deleted from home
 #   logs/app.log                 400M of repetitive text, zstd-compressed
@@ -19,9 +22,11 @@
 #                                Timeshift-style: had y.bin (32M), since deleted
 #   srv/.snapshots/2/snapshot    snapper-style: z.bin (16M), still in srv
 #
-# Expected: home frees ≈100M, home-1 frees ≈300M, logs ≈ its compressed
+# Expected: home frees ≈196M, home-1 frees ≈300M, logs ≈ its compressed
 # size (compsize), hidden snapshot data ≈332M (home-1 + Timeshift; snapper's
 # are visible under srv), snapper #1 frees ≈64M, Timeshift ≈32M, snapper #2 ≈0.
+# Per-folder exact sizes: home loose ≈300M (frees ≈100M), shared-a & shared-b
+# ≈32M each (frees ≈0), only ≈32M (frees ≈32M), and folders sum to category.
 # `check` then deletes snapshots through gigamap (btrfs and, if snapper is
 # installed, snapper) and checks that non-snapshots and mounted ones are refused.
 set -euo pipefail
@@ -61,6 +66,10 @@ up() {
     btrfs -q subvolume snapshot -r "$top/home" "$top/snapshots/home-1"
     rm "$top/home/a.bin"
     head -c 100M /dev/urandom >"$top/home/c.bin"
+    mkdir "$top/home/shared-a" "$top/home/shared-b" "$top/home/only"
+    head -c 64M /dev/urandom >"$top/home/shared-a/f.bin"
+    cp --reflink=always "$top/home/shared-a/f.bin" "$top/home/shared-b/f.bin"
+    head -c 32M /dev/urandom >"$top/home/only/d.bin"
     yes "a highly compressible log line with some text in it" | head -c 400M >"$top/logs/app.log" || true
 
     btrfs -q subvolume create "$top/srv"
@@ -136,16 +145,18 @@ check() {
     up
     trap down EXIT
     "$bin" report --json --sample-secs 3 >"$dir/report.json"
-    python3 -I - "$dir/report.json" <<'EOF' || failed=1
+    python3 -I - "$dir/report.json" "$dir" <<'EOF' || failed=1
 import json, sys
 MIB = 1 << 20
 r = json.load(open(sys.argv[1]))
+root = sys.argv[2]
 fs = next(f for f in r["filesystems"] if f["fs"]["label"] == "gigamap-fixture")
 s = fs["sampled"]
 assert s, "no exact measurement (run as root): %s" % fs["sample_error"]
 sub = {v["path"]: v for v in s["subvolumes"]}
 cat = {c["id"]: c for c in s["categories"]}
 snaps = {x["path"]: x for x in fs["snapshots"]["snapshots"]}
+folders = {(f["path"], f["loose_files"]): f for f in fs["breakdown"]["scan"]["folders"]}
 def near(v, mib, name):
     ok = abs(v / MIB - mib) <= max(mib * 0.05, 2)
     print("%-4s %-28s %8.1f MiB (expected ~%d)" % ("ok" if ok else "FAIL", name, v / MIB, mib))
@@ -156,10 +167,25 @@ def snap(path, tool, desc, created):
             and x["created"] == created and x["read_only"] and x["in_use"] is None)
     print("%-4s listed %s as %s" % ("ok" if good else "FAIL", path, tool))
     return good
+def fexact(rel, loose):
+    f = folders[(f"{root}/{rel}", loose)]
+    assert f["exact"] is not None, f"missing exact for {rel} (loose={loose})"
+    return f, f["exact"]
+home_f, home_e = fexact("home", True)
+sha_f, sha_e = fexact("home/shared-a", False)
+shb_f, shb_e = fexact("home/shared-b", False)
+only_f, only_e = fexact("home/only", False)
+logs_f, logs_e = fexact("logs", True)
+home_cat = home_f["category"]
+cat_folder_sum = sum(
+    f["exact"]["bytes"]
+    for f in folders.values()
+    if f["category"] == home_cat and f["exact"] is not None
+)
 checks = [
     sub["/snapshots/home-1"]["mounted_at"] is None,
     near(sub["/snapshots/home-1"]["exclusive_bytes"], 300, "snapshot frees"),
-    near(sub["/home"]["exclusive_bytes"], 100, "home frees"),
+    near(sub["/home"]["exclusive_bytes"], 196, "home frees"),
     sub["/logs"]["bytes"] < 30 * MIB,
     near(cat["snapshots"]["bytes"], 332, "hidden snapshot data"),
     fs["snapshots"]["complete"] and len(snaps) == 4,
@@ -173,10 +199,27 @@ checks = [
     near(snaps["/srv/.snapshots/1/snapshot"]["exclusive_bytes"], 64, "snapper #1 frees"),
     near(snaps["/srv/.snapshots/2/snapshot"]["exclusive_bytes"], 0, "snapper #2 frees"),
     near(snaps["/timeshift-btrfs/snapshots/2024-05-02_10-00-00/@"]["exclusive_bytes"], 32, "Timeshift frees"),
+    near(home_e["bytes"], 300, "home folder exact bytes"),
+    near(home_e["exclusive_bytes"], 100, "home folder exact frees"),
+    near(sha_e["bytes"], 32, "shared-a exact bytes"),
+    near(sha_e["exclusive_bytes"], 0, "shared-a exact frees"),
+    near(shb_e["bytes"], 32, "shared-b exact bytes"),
+    near(shb_e["exclusive_bytes"], 0, "shared-b exact frees"),
+    near(only_e["bytes"], 32, "only exact bytes"),
+    near(only_e["exclusive_bytes"], 32, "only exact frees"),
+    logs_e["bytes"] < 30 * MIB,
+    abs(logs_e["bytes"] - logs_e["exclusive_bytes"]) <= 2 * MIB,
+    near(cat_folder_sum, cat[home_cat]["bytes"] / MIB, "folders sum to category"),
 ]
 print("logs on disk: %.1f MiB (compressed from 400)" % (sub["/logs"]["bytes"] / MIB))
 sys.exit(0 if all(checks) else 1)
 EOF
+
+    if "$bin" inspect system --sample-secs 1 | grep -q "frees"; then
+        ok "inspect shows exact frees"
+    else
+        fail "inspect missing frees column"
+    fi
 
     local fs ts_path=/timeshift-btrfs/snapshots/2024-05-02_10-00-00/@
     fs=$(q fs)

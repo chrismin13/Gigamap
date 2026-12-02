@@ -52,7 +52,7 @@ Safer cleanup
 - [x] Personal data (e.g. leftover app data) goes to the trash instead of being deleted, using the freedesktop trash format directly; caches and temporary files are still deleted. ✔ Fake-home test: item appears in Trash with a valid `.trashinfo`.
 
 Exact numbers everywhere
-- [ ] Sampler attributes samples to items (each Flatpak ref, container, top folder) so `inspect` shows exact "frees" with `--root`. ✔ Fixture, and real disk totals add up.
+- [ ] Sampler attributes samples to items (each Flatpak ref, container, top folder) so `inspect` shows exact "frees" with `--root`. ✔ Fixture, and real disk totals add up. (Built for top folders, Flatpak refs, Podman/Docker containers, images and volumes, Steam games, dev caches, VM disks, named caches and OS versions; checked by unit tests and `btrfs-fixture.sh`. 👤 Check on the real disk with `--root` that totals add up.)
 
 More things that use space
 - [x] Steam: library folders (`libraryfolders.vdf`), per-game sizes from app manifests, shader cache. Action: clear shader caches.

@@ -273,10 +273,11 @@ fn print_report(r: &Report) {
             if !d.booted && !d.staged {
                 tags.push("previous version, kept so you can go back");
             }
-            let frees = match &d.size {
-                Some(s) if !d.booted => human(s.exclusive_bytes),
-                Some(_) => "(running)".into(),
-                None => String::new(),
+            let frees = match (d.exact, &d.size) {
+                (Some(e), _) if !d.booted => human(e.exclusive_bytes),
+                (None, Some(s)) if !d.booted => human(s.exclusive_bytes),
+                (Some(_), _) | (None, Some(_)) => "(running)".into(),
+                (None, None) => String::new(),
             };
             println!(
                 "  {} {:<20} {:<10}  {:>34}",
@@ -597,15 +598,26 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
         .iter()
         .find(|c| c.id == id)
         .expect("known category");
-    let total: u64 = r
+    let cats: Vec<_> = r
         .filesystems
         .iter()
         .filter_map(|f| f.breakdown.as_ref())
         .flat_map(|b| &b.categories)
         .filter(|c| c.id == id)
-        .map(|c| c.bytes)
-        .sum();
-    println!("{}: {}", cat.name, human(total));
+        .collect();
+    let total: u64 = cats.iter().map(|c| c.bytes).sum();
+    let exact_frees: Option<u64> = (!cats.is_empty()
+        && cats.iter().all(|c| c.exclusive_bytes.is_some()))
+    .then(|| cats.iter().filter_map(|c| c.exclusive_bytes).sum());
+    match exact_frees {
+        Some(e) => println!(
+            "{}: {}  (if deleted, frees {})",
+            cat.name,
+            human(total),
+            human(e)
+        ),
+        None => println!("{}: {}", cat.name, human(total)),
+    }
     println!("  {}", cat.description);
     println!();
 
@@ -627,28 +639,53 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
         print_dev_caches(r);
     }
 
-    let folders: Vec<_> = r
+    let mut folders: Vec<_> = r
         .filesystems
         .iter()
         .filter_map(|f| f.breakdown.as_ref())
         .flat_map(|b| &b.scan.folders)
         .filter(|f| f.category == id)
         .collect();
+    folders.sort_by(|a, b| {
+        let ab = a.exact.map_or(a.bytes, |e| e.bytes);
+        let bb = b.exact.map_or(b.bytes, |e| e.bytes);
+        bb.cmp(&ab).then_with(|| b.bytes.cmp(&a.bytes))
+    });
     if !folders.is_empty() {
         let limit = if all { usize::MAX } else { 15 };
-        println!("  Biggest folders");
+        let has_exact = folders.iter().any(|f| f.exact.is_some());
+        if has_exact {
+            println!("  Biggest folders");
+            println!("    {:>10} {:>10}  folder", "size", "frees");
+        } else {
+            println!("  Biggest folders");
+        }
         for f in folders.iter().take(limit) {
             let label = if f.loose_files {
                 format!("{} (files directly in it)", f.path.display())
             } else {
                 f.path.display().to_string()
             };
-            println!("    {:>10}  {}", human(f.bytes), label);
+            if has_exact {
+                let size = f.exact.map_or(f.bytes, |e| e.bytes);
+                let frees = f
+                    .exact
+                    .map_or_else(|| "-".into(), |e| human(e.exclusive_bytes));
+                println!("    {:>10} {:>10}  {}", human(size), frees, label);
+            } else {
+                println!("    {:>10}  {}", human(f.bytes), label);
+            }
         }
         if folders.len() > limit {
             println!(
                 "    … and {} more (show all with --all)",
                 folders.len() - limit
+            );
+        }
+        if has_exact {
+            note(
+                "\"Frees\" is what deleting it would free on disk (smaller when data is \
+                 shared with another folder or a snapshot).",
             );
         }
         println!("    Biggest and oldest single files in one: gigamap files <folder>");
@@ -672,17 +709,27 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
 
 fn print_flatpak(r: &Report) {
     let Some(fp) = &r.flatpak else { return };
+    let mut has_exact = false;
     for inst in &fp.installations {
-        let apps: Vec<_> = inst
+        let mut apps: Vec<_> = inst
             .refs
             .iter()
             .filter(|x| x.kind == gigamap_core::flatpak::RefKind::App)
             .collect();
-        let runtimes: Vec<_> = inst
+        let mut runtimes: Vec<_> = inst
             .refs
             .iter()
             .filter(|x| x.kind == gigamap_core::flatpak::RefKind::Runtime)
             .collect();
+        has_exact |= inst.refs.iter().any(|x| x.exact.is_some());
+        let by_size = |a: &&gigamap_core::flatpak::FlatpakRef,
+                       b: &&gigamap_core::flatpak::FlatpakRef| {
+            let ab = a.exact.map_or(a.bytes, |e| e.bytes);
+            let bb = b.exact.map_or(b.bytes, |e| e.bytes);
+            bb.cmp(&ab).then_with(|| b.bytes.cmp(&a.bytes))
+        };
+        apps.sort_by(by_size);
+        runtimes.sort_by(by_size);
         let whose = match &inst.user {
             None => "Installed for everyone".to_string(),
             Some(u) => format!("Installed just for {u}"),
@@ -696,7 +743,10 @@ fn print_flatpak(r: &Report) {
             "    {:<52} {:>10} {:>10}  needed by",
             "Runtimes (shared parts apps need)", "size", "frees"
         );
-        for x in runtimes.iter().filter(|x| x.bytes >= 1 << 20) {
+        for x in runtimes
+            .iter()
+            .filter(|x| x.bytes >= 1 << 20 || x.exact.is_some_and(|e| e.bytes >= 1 << 20))
+        {
             let users = if x.used_by.is_empty() {
                 "no app".to_string()
             } else if x.used_by.len() <= 2 {
@@ -705,29 +755,42 @@ fn print_flatpak(r: &Report) {
                 format!("{} apps", x.used_by.len())
             };
             let pin = if x.pinned { " (kept on purpose)" } else { "" };
+            let (size, frees) = x.exact.map_or((x.bytes, x.exclusive_bytes), |e| {
+                (e.bytes, e.exclusive_bytes)
+            });
             println!(
                 "    {:<52} {:>10} {:>10}  {users}{pin}",
                 short(&format!("{}//{}", x.id, x.branch), 52),
-                human(x.bytes),
-                human(x.exclusive_bytes)
+                human(size),
+                human(frees)
             );
         }
         println!();
         println!("    {:<52} {:>10} {:>10}", "Biggest apps", "size", "frees");
         for x in apps.iter().take(10) {
+            let (size, frees) = x.exact.map_or((x.bytes, x.exclusive_bytes), |e| {
+                (e.bytes, e.exclusive_bytes)
+            });
             println!(
                 "    {:<52} {:>10} {:>10}",
                 short(&x.id, 52),
-                human(x.bytes),
-                human(x.exclusive_bytes)
+                human(size),
+                human(frees)
             );
         }
         println!();
     }
-    println!(
-        "  \"Frees\" is what removing it would free up. It's smaller than the size because \
-         apps and runtimes share identical files."
-    );
+    if has_exact {
+        println!(
+            "  \"Frees\" is what removing it would free up on disk (exact, accounting for \
+             compression, shared files and snapshots)."
+        );
+    } else {
+        println!(
+            "  \"Frees\" is what removing it would free up. It's smaller than the size because \
+             apps and runtimes share identical files."
+        );
+    }
     println!();
 }
 
@@ -745,27 +808,51 @@ fn print_containers(r: &Report) {
         };
         println!("  {}'s containers: {}{partial}", s.owner, human(s.bytes));
         if !s.containers.is_empty() {
-            println!(
-                "    {:<28} {:<10} {:>10}  image",
-                "Container", "type", "size"
-            );
+            let has_exact = s.containers.iter().any(|x| x.exact.is_some());
+            if has_exact {
+                println!(
+                    "    {:<28} {:<10} {:>10} {:>10}  image",
+                    "Container", "type", "size", "frees"
+                );
+            } else {
+                println!(
+                    "    {:<28} {:<10} {:>10}  image",
+                    "Container", "type", "size"
+                );
+            }
             for x in &s.containers {
                 let kind = match x.kind {
                     ContainerKind::Distrobox => "distrobox",
                     ContainerKind::Toolbox => "toolbox",
                     ContainerKind::Plain => "container",
                 };
-                println!(
-                    "    {:<28} {:<10} {:>10}  {}",
-                    short(&x.name, 28),
-                    kind,
-                    match (x.complete, x.bytes) {
-                        (true, b) => human(b),
-                        (false, 0) => "needs --root".into(),
-                        (false, b) => format!("≥ {}", human(b)),
-                    },
-                    x.image.as_deref().unwrap_or("?")
-                );
+                let size = match (x.exact, x.complete, x.bytes) {
+                    (Some(e), _, _) => human(e.bytes),
+                    (None, true, b) => human(b),
+                    (None, false, 0) => "needs --root".into(),
+                    (None, false, b) => format!("≥ {}", human(b)),
+                };
+                if has_exact {
+                    let frees = x
+                        .exact
+                        .map_or_else(|| "-".into(), |e| human(e.exclusive_bytes));
+                    println!(
+                        "    {:<28} {:<10} {:>10} {:>10}  {}",
+                        short(&x.name, 28),
+                        kind,
+                        size,
+                        frees,
+                        x.image.as_deref().unwrap_or("?")
+                    );
+                } else {
+                    println!(
+                        "    {:<28} {:<10} {:>10}  {}",
+                        short(&x.name, 28),
+                        kind,
+                        size,
+                        x.image.as_deref().unwrap_or("?")
+                    );
+                }
             }
             println!();
         }
@@ -774,17 +861,26 @@ fn print_containers(r: &Report) {
                 "    {:<44} {:>10} {:>10}  used by",
                 "Images (templates containers start from)", "size", "frees"
             );
-            for i in &s.images {
+            let mut imgs: Vec<_> = s.images.iter().collect();
+            imgs.sort_by(|a, b| {
+                let ab = a.exact.map_or(a.bytes, |e| e.bytes);
+                let bb = b.exact.map_or(b.bytes, |e| e.bytes);
+                bb.cmp(&ab).then_with(|| b.bytes.cmp(&a.bytes))
+            });
+            for i in imgs {
                 let used = if i.used_by.is_empty() {
                     "nothing".to_string()
                 } else {
                     i.used_by.join(", ")
                 };
+                let (size, frees) = i
+                    .exact
+                    .map_or((i.bytes, i.unique_bytes), |e| (e.bytes, e.exclusive_bytes));
                 println!(
                     "    {:<44} {:>10} {:>10}  {used}",
                     short(&i.display_name(), 44),
-                    human(i.bytes),
-                    human(i.unique_bytes)
+                    human(size),
+                    human(frees)
                 );
             }
             println!();
@@ -824,7 +920,11 @@ fn print_steam(r: &Report) {
         }
         println!();
         let mut games: Vec<_> = i.libraries.iter().flat_map(|l| &l.games).collect();
-        games.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+        games.sort_by(|a, b| {
+            let ab = a.exact.map_or(a.bytes, |e| e.bytes);
+            let bb = b.exact.map_or(b.bytes, |e| e.bytes);
+            bb.cmp(&ab).then_with(|| b.bytes.cmp(&a.bytes))
+        });
         let shaders = |appid: &str| -> u64 {
             i.libraries
                 .iter()
@@ -842,23 +942,49 @@ fn print_steam(r: &Report) {
                 .sum()
         };
         if !games.is_empty() {
-            println!(
-                "    {:<30} {:>10} {:>10} {:>10} {:>10} {:>10}  last played",
-                "Game", "size", "Steam says", "mods", "shaders", "Windows"
-            );
-            for g in games {
+            let has_exact = games.iter().any(|g| g.exact.is_some());
+            if has_exact {
                 println!(
-                    "    {:<30} {:>10} {:>10} {:>10} {:>10} {:>10}  {}",
-                    short(&g.name, 30),
-                    human(g.bytes),
-                    human(g.steam_bytes),
-                    human(g.workshop_bytes),
-                    human(shaders(&g.appid)),
-                    human(prefix(&g.appid)),
-                    g.last_played
-                        .map(|t| date(t as i64))
-                        .unwrap_or_else(|| "never".into())
+                    "    {:<28} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}  last played",
+                    "Game", "size", "frees", "Steam says", "mods", "shaders", "Windows"
                 );
+            } else {
+                println!(
+                    "    {:<30} {:>10} {:>10} {:>10} {:>10} {:>10}  last played",
+                    "Game", "size", "Steam says", "mods", "shaders", "Windows"
+                );
+            }
+            for g in games {
+                let played = g
+                    .last_played
+                    .map(|t| date(t as i64))
+                    .unwrap_or_else(|| "never".into());
+                if has_exact {
+                    let size = g.exact.map_or(g.bytes, |e| e.bytes);
+                    let frees = g
+                        .exact
+                        .map_or_else(|| "-".into(), |e| human(e.exclusive_bytes));
+                    println!(
+                        "    {:<28} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}  {played}",
+                        short(&g.name, 28),
+                        human(size),
+                        frees,
+                        human(g.steam_bytes),
+                        human(g.workshop_bytes),
+                        human(shaders(&g.appid)),
+                        human(prefix(&g.appid)),
+                    );
+                } else {
+                    println!(
+                        "    {:<30} {:>10} {:>10} {:>10} {:>10} {:>10}  {played}",
+                        short(&g.name, 30),
+                        human(g.bytes),
+                        human(g.steam_bytes),
+                        human(g.workshop_bytes),
+                        human(shaders(&g.appid)),
+                        human(prefix(&g.appid)),
+                    );
+                }
             }
             println!();
         }
@@ -904,11 +1030,14 @@ fn print_dev_caches(r: &Report) {
             .first()
             .map(|p| CATEGORIES[rules.categorize(p)].name)
             .unwrap_or("");
+        let (size, frees) = c.exact.map_or((c.bytes, c.exclusive_bytes), |e| {
+            (e.bytes, e.exclusive_bytes)
+        });
         println!(
             "    {:<36} {:>10} {:>10}  {under}",
             short(&format!("{} ({})", c.tool.name(), c.user), 36),
-            human(c.bytes),
-            human(c.exclusive_bytes)
+            human(size),
+            human(frees)
         );
         if let Some(argv) = &c.command {
             println!("      cleaned with `{}`:", argv.join(" "));
@@ -965,18 +1094,40 @@ fn print_docker(r: &Report) {
             continue;
         }
         if !s.containers.is_empty() {
-            println!("    {:<38} {:>10}  image", "Container", "size");
-            for x in &s.containers {
+            let has_exact = s.containers.iter().any(|x| x.exact.is_some());
+            if has_exact {
                 println!(
-                    "    {:<38} {:>10}  {}",
-                    short(&x.name, 38),
-                    if x.complete {
-                        human(x.bytes)
-                    } else {
-                        format!("≥ {}", human(x.bytes))
-                    },
-                    x.image.as_deref().unwrap_or("?")
+                    "    {:<38} {:>10} {:>10}  image",
+                    "Container", "size", "frees"
                 );
+            } else {
+                println!("    {:<38} {:>10}  image", "Container", "size");
+            }
+            for x in &s.containers {
+                let size = match (x.exact, x.complete, x.bytes) {
+                    (Some(e), _, _) => human(e.bytes),
+                    (None, true, b) => human(b),
+                    (None, false, b) => format!("≥ {}", human(b)),
+                };
+                if has_exact {
+                    let frees = x
+                        .exact
+                        .map_or_else(|| "-".into(), |e| human(e.exclusive_bytes));
+                    println!(
+                        "    {:<38} {:>10} {:>10}  {}",
+                        short(&x.name, 38),
+                        size,
+                        frees,
+                        x.image.as_deref().unwrap_or("?")
+                    );
+                } else {
+                    println!(
+                        "    {:<38} {:>10}  {}",
+                        short(&x.name, 38),
+                        size,
+                        x.image.as_deref().unwrap_or("?")
+                    );
+                }
             }
             println!();
         }
@@ -985,37 +1136,67 @@ fn print_docker(r: &Report) {
                 "    {:<44} {:>10} {:>10}  used by",
                 "Images (templates containers start from)", "size", "frees"
             );
-            for i in &s.images {
+            let mut imgs: Vec<_> = s.images.iter().collect();
+            imgs.sort_by(|a, b| {
+                let ab = a.exact.map_or(a.bytes, |e| e.bytes);
+                let bb = b.exact.map_or(b.bytes, |e| e.bytes);
+                bb.cmp(&ab).then_with(|| b.bytes.cmp(&a.bytes))
+            });
+            for i in imgs {
                 let used = if i.used_by.is_empty() {
                     "nothing".to_string()
                 } else {
                     i.used_by.join(", ")
                 };
+                let (size, frees) = i
+                    .exact
+                    .map_or((i.bytes, i.unique_bytes), |e| (e.bytes, e.exclusive_bytes));
                 println!(
                     "    {:<44} {:>10} {:>10}  {used}",
                     short(&i.display_name(), 44),
-                    human(i.bytes),
-                    human(i.unique_bytes)
+                    human(size),
+                    human(frees)
                 );
             }
             println!();
         }
         if !s.volumes.is_empty() {
-            println!(
-                "    {:<44} {:>10}  used by",
-                "Volumes (data containers keep)", "size"
-            );
+            let has_exact = s.volumes.iter().any(|v| v.exact.is_some());
+            if has_exact {
+                println!(
+                    "    {:<44} {:>10} {:>10}  used by",
+                    "Volumes (data containers keep)", "size", "frees"
+                );
+            } else {
+                println!(
+                    "    {:<44} {:>10}  used by",
+                    "Volumes (data containers keep)", "size"
+                );
+            }
             for v in &s.volumes {
                 let used = if v.used_by.is_empty() {
                     "no container".to_string()
                 } else {
                     v.used_by.join(", ")
                 };
-                println!(
-                    "    {:<44} {:>10}  {used}",
-                    short(&v.name, 44),
-                    human(v.bytes)
-                );
+                if has_exact {
+                    let size = v.exact.map_or(v.bytes, |e| e.bytes);
+                    let frees = v
+                        .exact
+                        .map_or_else(|| "-".into(), |e| human(e.exclusive_bytes));
+                    println!(
+                        "    {:<44} {:>10} {:>10}  {used}",
+                        short(&v.name, 44),
+                        human(size),
+                        frees
+                    );
+                } else {
+                    println!(
+                        "    {:<44} {:>10}  {used}",
+                        short(&v.name, 44),
+                        human(v.bytes)
+                    );
+                }
             }
             println!();
         }
@@ -1054,7 +1235,11 @@ fn print_vms(r: &Report) {
             for d in &vm.disks {
                 let found = v.images.iter().find(|i| &i.path == d);
                 match found {
-                    Some(i) => println!("      {:>10}  {}", human(i.bytes), d.display()),
+                    Some(i) => println!(
+                        "      {:>10}  {}",
+                        human(i.exact.map_or(i.bytes, |e| e.bytes)),
+                        d.display()
+                    ),
                     None => println!("      {:>10}  {}", "missing", d.display()),
                 }
             }
@@ -1062,10 +1247,18 @@ fn print_vms(r: &Report) {
         println!();
     }
     if !v.images.is_empty() {
-        println!(
-            "  {:<50} {:>10} {:>10} {:>10}  used by",
-            "Disk images", "on disk", "file size", "VM sees"
-        );
+        let has_exact = v.images.iter().any(|i| i.exact.is_some());
+        if has_exact {
+            println!(
+                "  {:<44} {:>10} {:>10} {:>10} {:>10}  used by",
+                "Disk images", "on disk", "frees", "file size", "VM sees"
+            );
+        } else {
+            println!(
+                "  {:<50} {:>10} {:>10} {:>10}  used by",
+                "Disk images", "on disk", "file size", "VM sees"
+            );
+        }
         for i in &v.images {
             let used = if !i.used_by.is_empty() {
                 i.used_by.join(", ")
@@ -1074,13 +1267,28 @@ fn print_vms(r: &Report) {
             } else {
                 "no VM".into()
             };
-            println!(
-                "  {:<50} {:>10} {:>10} {:>10}  {used}",
-                short_left(&i.path.display().to_string(), 50),
-                human(i.bytes),
-                human(i.apparent_bytes),
-                i.virtual_bytes.map_or("?".into(), human),
-            );
+            if has_exact {
+                let on_disk = i.exact.map_or(i.bytes, |e| e.bytes);
+                let frees = i
+                    .exact
+                    .map_or_else(|| "-".into(), |e| human(e.exclusive_bytes));
+                println!(
+                    "  {:<44} {:>10} {:>10} {:>10} {:>10}  {used}",
+                    short_left(&i.path.display().to_string(), 44),
+                    human(on_disk),
+                    frees,
+                    human(i.apparent_bytes),
+                    i.virtual_bytes.map_or("?".into(), human),
+                );
+            } else {
+                println!(
+                    "  {:<50} {:>10} {:>10} {:>10}  {used}",
+                    short_left(&i.path.display().to_string(), 50),
+                    human(i.bytes),
+                    human(i.apparent_bytes),
+                    i.virtual_bytes.map_or("?".into(), human),
+                );
+            }
             if let Some(b) = &i.backing_file {
                 println!("      stores only changes on top of {}", b.display());
             }
@@ -1152,16 +1360,36 @@ fn print_app_caches(r: &Report, in_user_cache: bool) {
     if list.is_empty() {
         return;
     }
+    let has_exact = list.iter().any(|x| x.exact.is_some());
     println!("  Caches by name");
+    if has_exact {
+        println!("    {:>10} {:>10}", "size", "frees");
+    }
     for x in &list {
-        println!(
-            "    {:>10}  {} ({}){}",
-            human(x.bytes),
-            x.name,
-            x.user,
-            if x.running { ", open now" } else { "" }
-        );
-        println!("                {}", x.path.display());
+        if has_exact {
+            let size = x.exact.map_or(x.bytes, |e| e.bytes);
+            let frees = x
+                .exact
+                .map_or_else(|| "-".into(), |e| human(e.exclusive_bytes));
+            println!(
+                "    {:>10} {:>10}  {} ({}){}",
+                human(size),
+                frees,
+                x.name,
+                x.user,
+                if x.running { ", open now" } else { "" }
+            );
+            println!("                           {}", x.path.display());
+        } else {
+            println!(
+                "    {:>10}  {} ({}){}",
+                human(x.bytes),
+                x.name,
+                x.user,
+                if x.running { ", open now" } else { "" }
+            );
+            println!("                {}", x.path.display());
+        }
     }
     println!();
 }
@@ -1212,10 +1440,18 @@ fn print_os(r: &Report) {
                 .unwrap_or_default()
         );
         if let Some(s) = &d.size {
+            let (bytes, excl, exact_note) = match d.exact {
+                Some(e) => (
+                    e.bytes,
+                    e.exclusive_bytes,
+                    " on disk (exact, with compression and snapshots)",
+                ),
+                None => (s.bytes, s.exclusive_bytes, ""),
+            };
             println!(
-                "      uses {}; {} of that only this version uses{}",
-                human(s.bytes),
-                human(s.exclusive_bytes),
+                "      uses {}{exact_note}; {} of that only this version uses{}",
+                human(bytes),
+                human(excl),
                 if d.booted {
                     ""
                 } else {

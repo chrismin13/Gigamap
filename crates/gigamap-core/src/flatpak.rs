@@ -23,7 +23,7 @@ pub enum RefKind {
 }
 
 impl RefKind {
-    fn dir(self) -> &'static str {
+    pub(crate) fn dir(self) -> &'static str {
         match self {
             RefKind::App => "app",
             RefKind::Runtime => "runtime",
@@ -54,6 +54,10 @@ pub struct FlatpakRef {
     /// Apps that only need this as a development SDK. Flatpak still counts
     /// these as "used", so `flatpak uninstall --unused` keeps them.
     pub sdk_for: BTreeSet<String>,
+    /// Exact on-disk size and what deleting it frees, when measured
+    /// (needs root; see [`crate::exact`]).
+    #[serde(default)]
+    pub exact: Option<crate::exact::Exact>,
     #[serde(skip)]
     ext_points: Vec<ExtPoint>,
 }
@@ -197,6 +201,7 @@ fn read_installation(
                     .or_else(|| meta.get("Runtime", "sdk"))
                     .map(|r| format!("runtime/{r}")),
                 sdk_for: BTreeSet::new(),
+                exact: None,
                 ext_points: ext_points(&meta, &branch),
                 id,
                 arch,
@@ -384,6 +389,7 @@ mod tests {
                 .get("Application", "sdk")
                 .map(|r| format!("runtime/{r}")),
             sdk_for: BTreeSet::new(),
+            exact: None,
             ext_points: ext_points(&meta, branch),
         }
     }

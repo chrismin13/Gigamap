@@ -186,6 +186,10 @@ pub struct DevCache {
     /// How many of the first `paths` the command cleans; the rest are
     /// deleted.
     pub command_paths: usize,
+    /// Exact on-disk size and what deleting it frees, when measured
+    /// (needs root; see [`crate::exact`]).
+    #[serde(default)]
+    pub exact: Option<crate::exact::Exact>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -230,6 +234,7 @@ fn measure(host: &Host, u: &User, tool: DevTool) -> Option<DevCache> {
         command: command.filter(|_| command_paths > 0),
         command_paths,
         paths: Vec::new(),
+        exact: None,
     };
     for p in paths {
         let usage = du::usage(&host.path(&p), 1);

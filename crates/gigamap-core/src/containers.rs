@@ -36,6 +36,13 @@ pub struct Container {
     /// False if parts of the layer couldn't be read (rootless containers
     /// need root to measure), so `bytes` is a lower bound.
     pub complete: bool,
+    /// Exact on-disk size and what deleting it frees, when measured
+    /// (needs root; see [`crate::exact`]).
+    #[serde(default)]
+    pub exact: Option<crate::exact::Exact>,
+    /// Host directories belonging to this container (writable layer, etc.).
+    #[serde(skip)]
+    pub(crate) dirs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -48,6 +55,16 @@ pub struct Image {
     pub unique_bytes: u64,
     /// Names of containers created from this image.
     pub used_by: Vec<String>,
+    /// Exact on-disk size and what removing it frees, when measured
+    /// (needs root; see [`crate::exact`]).
+    #[serde(default)]
+    pub exact: Option<crate::exact::Exact>,
+    /// Host directories of all layers in this image's chain.
+    #[serde(skip)]
+    pub(crate) layer_dirs: Vec<PathBuf>,
+    /// Host directories of layers no other image shares.
+    #[serde(skip)]
+    pub(crate) unique_layer_dirs: Vec<PathBuf>,
 }
 
 impl Image {
@@ -205,6 +222,12 @@ fn read_store(host: &Host, owner: String, path: &Path) -> Option<Store> {
                     .as_deref()
                     .and_then(|l| sizes.get(l))
                     .is_none_or(Usage::complete),
+                exact: None,
+                dirs: c
+                    .layer
+                    .iter()
+                    .map(|l| path.join("overlay").join(l))
+                    .collect(),
                 id: c.id.clone(),
             }
         })
@@ -227,6 +250,13 @@ fn read_store(host: &Host, owner: String, path: &Path) -> Option<Store> {
                 .zip(&container_list)
                 .filter(|(cj, _)| cj.image.as_deref() == Some(i.id.as_str()))
                 .map(|(_, c)| c.name.clone())
+                .collect(),
+            exact: None,
+            layer_dirs: ch.iter().map(|l| path.join("overlay").join(l)).collect(),
+            unique_layer_dirs: ch
+                .iter()
+                .filter(|l| layer_refs.get(l.as_str()) == Some(&1))
+                .map(|l| path.join("overlay").join(l))
                 .collect(),
         })
         .collect();

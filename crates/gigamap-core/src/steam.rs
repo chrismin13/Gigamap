@@ -76,6 +76,10 @@ pub struct Game {
     pub workshop_bytes: u64,
     /// Unix time, if Steam recorded it.
     pub last_played: Option<u64>,
+    /// Exact numbers for the game's folder (`install_dir`), when measured
+    /// (needs root; see [`crate::exact`]).
+    #[serde(default)]
+    pub exact: Option<crate::exact::Exact>,
 }
 
 /// A per-game folder Steam keeps next to the games.
@@ -219,6 +223,7 @@ fn read_library(host: &Host, path: PathBuf) -> Library {
                 last_played: num("LastPlayed").filter(|t| *t > 0),
                 install_dir,
                 appid,
+                exact: None,
             })
         })
         .collect();

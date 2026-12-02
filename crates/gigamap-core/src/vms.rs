@@ -92,6 +92,10 @@ pub struct DiskImage {
     /// True when some VM settings couldn't be read (they need root) and one
     /// of those VMs could be using this image, so "unused" isn't certain.
     pub usage_unknown: bool,
+    /// Exact on-disk size and what deleting it frees, when measured
+    /// (needs root; see [`crate::exact`]).
+    #[serde(default)]
+    pub exact: Option<crate::exact::Exact>,
 }
 
 impl DiskImage {
@@ -647,6 +651,7 @@ fn read_image(host: &Host, path: &Path, users: &[User]) -> Option<DiskImage> {
         used_by: Vec::new(),
         in_vm_folder: false,
         usage_unknown: false,
+        exact: None,
     })
 }
 
