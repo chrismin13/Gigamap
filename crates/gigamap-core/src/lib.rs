@@ -29,6 +29,7 @@ pub mod keyfile;
 pub mod mounts;
 pub mod ostree;
 pub mod ostree_repo;
+pub mod problem;
 pub mod remove;
 pub mod report;
 pub mod sample;

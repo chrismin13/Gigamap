@@ -22,6 +22,7 @@ gigamap duplicates --dedupe  # store them once on btrfs/XFS; deletes nothing (--
 gigamap check [--notify]  # quick disk-space check (no scan); --notify sends desktop alerts
 gigamap alerts [enable|disable|set]  # configure alerts and their 30-minute user timer
 gigamap history [--days N]  # what grew since last week (from earlier reports)
+gigamap report-problem    # text for a GitHub issue: --copy, or -o FILE (nothing is sent)
 ```
 
 `--root` and root cleanups only ask for your password if `gigamap` is installed where only root can change it (e.g. `sudo install -m 755 target/release/gigamap /usr/local/bin/`). A copy you own is refused: any program could swap it and gain root. `sudo gigamap …` always works.
@@ -63,7 +64,7 @@ scripts/flatpak.sh                 # build the Flatpak bundle (needs org.flatpak
 
 ## Privacy
 
-Gigamap runs completely offline on your computer. It collects no telemetry or analytics, makes no network connections, and nothing about your files or disk ever leaves your machine.
+Gigamap runs completely offline on your computer. It collects no telemetry or analytics, makes no network connections, and nothing about your files or disk ever leaves your machine. `report-problem` only puts together text for you to read, edit and paste yourself (sizes, names and paths of what uses space, recent error messages; never what's inside your files).
 
 ## License
 

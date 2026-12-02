@@ -10,6 +10,7 @@ use gigamap_core::containers::ContainerKind;
 use gigamap_core::docker::Source as DockerSource;
 use gigamap_core::history::Growth;
 use gigamap_core::host::Host;
+use gigamap_core::problem;
 use gigamap_core::report::{self, Finding, FsReport, Report, ReportOptions, Severity, human};
 use gigamap_core::sample::SampleOptions;
 use gigamap_core::sandbox;
@@ -95,6 +96,19 @@ enum Command {
     Alerts(alerts::AlertsArgs),
     /// What grew since last week, from summaries of earlier reports
     History(history::HistoryArgs),
+    /// Put together a problem report to paste into a GitHub issue (nothing is sent)
+    ReportProblem {
+        /// Skip the folder walk (faster, less detail)
+        #[arg(long)]
+        no_scan: bool,
+        /// Copy it to the clipboard instead of printing it
+        #[arg(long)]
+        copy: bool,
+        /// Save it to this file instead of printing it (and the full report
+        /// next to it as .json when that's too long to paste)
+        #[arg(long, short)]
+        output: Option<std::path::PathBuf>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -108,6 +122,30 @@ fn main() -> Result<()> {
         std::process::exit(status.code().unwrap_or(1));
     }
     let cli = Cli::parse();
+    // The root worker reports its errors to the app, which keeps them.
+    let keep_errors = !matches!(cli.command, Command::Worker);
+    let result = run(cli);
+    if let Err(e) = &result
+        && keep_errors
+    {
+        problem::record_error(&command_line(), &format!("{e:#}"));
+    }
+    result
+}
+
+/// How this command was run, for the error log.
+fn command_line() -> String {
+    std::iter::once("gigamap".to_string())
+        .chain(
+            std::env::args_os()
+                .skip(1)
+                .map(|a| a.to_string_lossy().into_owned()),
+        )
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn run(cli: Cli) -> Result<()> {
     let how = How {
         sample_secs: (!cli.no_sample && cli.sample_secs > 0.0).then_some(cli.sample_secs),
         elevate: cli.root && !report::running_as_root(),
@@ -124,6 +162,11 @@ fn main() -> Result<()> {
         Command::Duplicates(args) => duplicates::run(args, how.elevate)?,
         Command::Check(args) => alerts::run_check(args)?,
         Command::Alerts(args) => alerts::run_alerts(args)?,
+        Command::ReportProblem {
+            no_scan,
+            copy,
+            output,
+        } => report_problem(!no_scan, copy, output, how)?,
         Command::Worker => {
             worker::serve(std::io::BufReader::new(std::io::stdin()), std::io::stdout())?;
         }
@@ -2077,6 +2120,11 @@ fn clean(
         }
         match outcome {
             Ok(o) => {
+                for r in o.results.iter().filter(|r| !r.ok) {
+                    if let Some(m) = &r.message {
+                        problem::record_error(&command_line(), m);
+                    }
+                }
                 if !as_json {
                     for r in &o.results {
                         if let Some(m) = &r.message {
@@ -2101,6 +2149,7 @@ fn clean(
             }
             Err(e) => {
                 let msg = format!("{e:#}");
+                problem::record_error(&command_line(), &msg);
                 if !as_json {
                     println!("✗ {}: {msg}", p.title);
                 }
@@ -2116,5 +2165,74 @@ fn clean(
     if as_json {
         json::print(&make_json(true, Some(outcomes)))?;
     }
+    Ok(())
+}
+
+/// `gigamap report-problem`: text for a GitHub issue, for the user to read
+/// and paste themselves.
+fn report_problem(
+    scan: bool,
+    copy: bool,
+    output: Option<std::path::PathBuf>,
+    how: How,
+) -> Result<()> {
+    for line in wrap(problem::WHAT_IS_INCLUDED, 76) {
+        eprintln!("{line}");
+    }
+    eprintln!();
+    let report = match build_report(scan, how) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            let msg = format!("{e:#}");
+            eprintln!("Couldn't make a report: {msg}");
+            problem::record_error(&command_line(), &msg);
+            None
+        }
+    };
+    let p = problem::gather(
+        &problem::system_info(&Host::default()),
+        report.as_ref(),
+        &problem::recent_errors(),
+    );
+    let too_long = !p.full_report_included && p.full_report.is_some();
+    const ATTACH: &str = "The full report is too long to paste; attach it to the issue as a \
+                          file: `gigamap report --json > gigamap-report.json`.";
+    match (output, copy) {
+        (Some(path), _) => {
+            std::fs::write(&path, &p.text)
+                .with_context(|| format!("writing {}", path.display()))?;
+            eprintln!("Saved to {}.", path.display());
+            if let Some(json) = p.full_report.as_ref().filter(|_| too_long) {
+                let json_path = path.with_extension("json");
+                std::fs::write(&json_path, json)
+                    .with_context(|| format!("writing {}", json_path.display()))?;
+                eprintln!(
+                    "The full report is too long to paste; attach {} to the issue.",
+                    json_path.display()
+                );
+            }
+        }
+        (None, true) => {
+            let tool = problem::copy_to_clipboard(&p.text)?;
+            eprintln!(
+                "Copied to the clipboard with {tool} ({} characters).",
+                p.text.chars().count()
+            );
+            if too_long {
+                eprintln!("{ATTACH}");
+            }
+        }
+        (None, false) => {
+            print!("{}", p.text);
+            if too_long {
+                eprintln!("\n{ATTACH}");
+            }
+        }
+    }
+    eprintln!(
+        "Read it first and remove anything you'd rather not share, then paste it into a \
+         new issue: {}",
+        problem::ISSUES_URL
+    );
     Ok(())
 }
