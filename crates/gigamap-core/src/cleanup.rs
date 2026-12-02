@@ -93,6 +93,10 @@ pub enum Action {
     RemovePreviousVersions { unpin: Vec<String> },
     /// Empty rpm-ostree's package list cache (`rpm-ostree cleanup -m`).
     ClearUpdateCache,
+    /// Remove a leftover `rpmostree/live-apply` ref (with `/sysroot` writable
+    /// in a private mount namespace) and prune unreferenced store objects
+    /// (`rpm-ostree cleanup -b`).
+    RemoveLiveApplyRef,
     /// Delete btrfs snapshots on filesystem `fs` (its UUID), each named by
     /// its subvolume UUID. Snapper's go through snapper.
     DeleteSnapshots { fs: String, snapshots: Vec<String> },
@@ -142,6 +146,7 @@ impl Action {
             Action::VacuumJournal { .. }
             | Action::RemovePreviousVersions { .. }
             | Action::ClearUpdateCache
+            | Action::RemoveLiveApplyRef
             | Action::DeleteSnapshots { .. }
             | Action::RemoveCrashDumps { .. } => Runner::Root,
             Action::FlatpakRemoveRuntimes { installation, .. } => match installation {
@@ -173,6 +178,9 @@ pub enum Step {
     RemoveReadOnlyTree(PathBuf),
     /// Run a command (argv).
     Run(Vec<String>),
+    /// Run a command in a private mount namespace with `/sysroot` remounted
+    /// read-write, leaving `/sysroot` read-only for the rest of the system.
+    RunWithWritableSysroot(Vec<String>),
     /// Move a file or folder to the trash of the user running the action.
     Trash(PathBuf),
 }
@@ -510,6 +518,40 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
             }
             ("Clear saved package lists".into(), Risk::Safe)
         }
+        Action::RemoveLiveApplyRef => {
+            let mut deps =
+                ostree::deployments().context("no system versions found (needs rpm-ostree)")?;
+            if let Some((ref_bytes, unused_bytes)) =
+                ostree::check_live_apply_removal(host, &mut deps)?
+            {
+                items.push(PlanItem {
+                    label: format!("{} (in {})", ostree::LIVE_APPLY_REF, ostree::REPO),
+                    bytes: ref_bytes,
+                });
+                if unused_bytes > 0 {
+                    items.push(PlanItem {
+                        label: format!("unreferenced objects in {}", ostree::REPO),
+                        bytes: unused_bytes,
+                    });
+                }
+                steps.push(Step::RunWithWritableSysroot(vec![
+                    "ostree".into(),
+                    "refs".into(),
+                    format!("--repo={}", ostree::REPO),
+                    "--delete".into(),
+                    ostree::LIVE_APPLY_REF.into(),
+                ]));
+                steps.push(Step::Run(vec![
+                    "rpm-ostree".into(),
+                    "cleanup".into(),
+                    "-b".into(),
+                ]));
+            }
+            (
+                "Remove leftover live-change system files".into(),
+                Risk::Caution,
+            )
+        }
         Action::DeleteSnapshots { fs, snapshots } => {
             let (i, s, t) = crate::snapshots::plan_delete(host, fs, snapshots)?;
             (items, steps, together) = (i, s, Some(t));
@@ -631,20 +673,93 @@ fn run_step(host: &Host, step: &Step) -> Result<()> {
         Step::RemoveTree(p) => Ok(remove::remove_tree(&host.path(p))?),
         Step::RemoveReadOnlyTree(p) => Ok(remove::remove_read_only_tree(&host.path(p))?),
         Step::Trash(p) => trash::put(host, p).map(drop),
-        Step::Run(argv) => {
-            // From `/`, so a project's settings (.npmrc, go.mod…) in the
-            // current folder don't change what a tool does.
-            let status = Command::new(&argv[0])
-                .args(&argv[1..])
-                .current_dir("/")
-                .status()
-                .with_context(|| format!("running {}", argv[0]))?;
-            if !status.success() {
-                bail!("{} exited with {status}", argv.join(" "));
-            }
-            Ok(())
+        Step::Run(argv) => run_command(argv, None),
+        Step::RunWithWritableSysroot(argv) => {
+            let remount_flags = sysroot_remount_flags()?;
+            run_command(argv, remount_flags)
         }
     }
+}
+
+fn run_command(argv: &[String], sysroot_remount_flags: Option<libc::c_ulong>) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    // From `/`, so a project's settings (.npmrc, go.mod…) in the
+    // current folder don't change what a tool does.
+    let mut cmd = Command::new(&argv[0]);
+    cmd.args(&argv[1..]).current_dir("/");
+    if let Some(flags) = sysroot_remount_flags {
+        // SAFETY: only async-signal-safe syscalls (unshare, mount) with no
+        // allocations or locks, running in the forked child before exec.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::unshare(libc::CLONE_NEWNS) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::mount(
+                    c"none".as_ptr(),
+                    c"/".as_ptr(),
+                    std::ptr::null(),
+                    libc::MS_REC | libc::MS_SLAVE,
+                    std::ptr::null(),
+                ) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::mount(
+                    std::ptr::null(),
+                    c"/sysroot".as_ptr(),
+                    std::ptr::null(),
+                    flags,
+                    std::ptr::null(),
+                ) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let status = cmd
+        .status()
+        .with_context(|| format!("running {}", argv[0]))?;
+    if !status.success() {
+        bail!("{} exited with {status}", argv.join(" "));
+    }
+    Ok(())
+}
+
+/// If `/sysroot` is mounted read-only, compute the `MS_REMOUNT | MS_BIND`
+/// flags that make it writable while keeping its other per-mount options.
+fn sysroot_remount_flags() -> Result<Option<libc::c_ulong>> {
+    let all_mounts = mounts::read_mounts()?;
+    let Some(m) = mounts::mount_of(Path::new("/sysroot"), &all_mounts) else {
+        return Ok(None);
+    };
+    if m.mount_point != Path::new("/sysroot") {
+        return Ok(None);
+    }
+    Ok(mount_rw_flags(&m.options))
+}
+
+fn mount_rw_flags(options: &str) -> Option<libc::c_ulong> {
+    if !options.split(',').any(|o| o == "ro") {
+        return None;
+    }
+    let mut flags: libc::c_ulong = libc::MS_REMOUNT | libc::MS_BIND;
+    for opt in options.split(',') {
+        match opt {
+            "nosuid" => flags |= libc::MS_NOSUID,
+            "nodev" => flags |= libc::MS_NODEV,
+            "noexec" => flags |= libc::MS_NOEXEC,
+            "sync" => flags |= libc::MS_SYNCHRONOUS,
+            "noatime" => flags |= libc::MS_NOATIME,
+            "nodiratime" => flags |= libc::MS_NODIRATIME,
+            "relatime" => flags |= libc::MS_RELATIME,
+            "strictatime" => flags |= libc::MS_STRICTATIME,
+            _ => {}
+        }
+    }
+    Some(flags)
 }
 
 #[cfg(test)]
@@ -742,5 +857,20 @@ mod tests {
         let p = plan(&host, &a).unwrap();
         assert_eq!(p.steps.len(), 1);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn mount_rw_flags_preserves_options_and_skips_rw() {
+        assert_eq!(mount_rw_flags("rw,relatime"), None);
+        assert_eq!(
+            mount_rw_flags("ro,relatime,nosuid,nodev"),
+            Some(
+                libc::MS_REMOUNT
+                    | libc::MS_BIND
+                    | libc::MS_RELATIME
+                    | libc::MS_NOSUID
+                    | libc::MS_NODEV
+            )
+        );
     }
 }

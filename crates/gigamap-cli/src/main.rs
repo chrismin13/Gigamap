@@ -1475,6 +1475,10 @@ fn print_plan(p: &Plan) {
     for st in &p.steps {
         match st {
             Step::Run(argv) => println!("      runs: {}", argv.join(" ")),
+            Step::RunWithWritableSysroot(argv) => println!(
+                "      runs (with /sysroot writable in a private namespace): {}",
+                argv.join(" ")
+            ),
             Step::RemoveContents(d) => println!("      empties: {}", d.display()),
             Step::RemoveTree(_) | Step::RemoveReadOnlyTree(_) | Step::Trash(_) => {}
         }

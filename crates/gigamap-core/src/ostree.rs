@@ -446,12 +446,13 @@ fn image_layers(repo: &Path, c: &Csum) -> Vec<String> {
         .collect()
 }
 
-const LIVE_REFS: [&str; 2] = ["rpmostree/live-apply", "rpmostree/live-apply-inprogress"];
+pub const LIVE_APPLY_REF: &str = "rpmostree/live-apply";
+const LIVE_REFS: [&str; 2] = [LIVE_APPLY_REF, "rpmostree/live-apply-inprogress"];
 
 /// rpm-ostree keeps changes applied without restarting (`apply-live`) under
 /// a ref, and marks the running version as live-changed in /run. If the mark
 /// is gone, the ref is a leftover that rpm-ostree doesn't remove by itself.
-fn live_apply_is_stale(host: &Host, deps: &[Deployment]) -> bool {
+pub fn live_apply_is_stale(host: &Host, deps: &[Deployment]) -> bool {
     deps.iter().find(|d| d.booted).is_some_and(|d| {
         !host
             .path(Path::new(&format!(
@@ -460,6 +461,43 @@ fn live_apply_is_stale(host: &Host, deps: &[Deployment]) -> bool {
             )))
             .exists()
     })
+}
+
+/// Check whether removing the leftover `rpmostree/live-apply` ref is safe and
+/// needed right now, and return the bytes it keeps (plus any already-unused
+/// store bytes that `rpm-ostree cleanup -b` also prunes).
+pub fn check_live_apply_removal(
+    host: &Host,
+    deps: &mut [Deployment],
+) -> Result<Option<(u64, u64)>> {
+    let booted = deps
+        .iter()
+        .find(|d| d.booted)
+        .context("not running from any of the installed system versions")?;
+    let stamp = host.path(Path::new(&format!(
+        "/run/ostree/deployment-state/{}.{}/rpmostree-is-live.stamp",
+        booted.checksum, booted.serial
+    )));
+    if stamp.exists() {
+        bail!("the running system has live-applied changes; refusing to remove {LIVE_APPLY_REF}");
+    }
+    let repo = host.path(Path::new(REPO));
+    let has_ref = ostree_repo::refs(&repo)
+        .iter()
+        .any(|(name, _)| name == LIVE_APPLY_REF);
+    if !has_ref {
+        return Ok(None);
+    }
+    let storage = analyze(host, deps);
+    if let Some(e) = storage.error {
+        bail!("can't measure {REPO}: {e}");
+    }
+    let ref_bytes = storage
+        .holders
+        .iter()
+        .find(|h| h.reference == LIVE_APPLY_REF && h.leftover)
+        .map_or(0, |h| h.exclusive_bytes);
+    Ok(Some((ref_bytes, storage.unused_bytes)))
 }
 
 fn describe_ref(name: &str, live_stale: bool) -> String {
@@ -501,8 +539,8 @@ pub fn findings(storage: &OsStorage) -> Vec<Finding> {
                      (`rpm-ostree apply-live`). rpm-ostree saved those files under a name it \
                      normally removes later, but this one was left behind, so an old version's \
                      files stay on disk. Your running system doesn't use them, and removing \
-                     them is safe, but Gigamap can't do it for you yet. (For experts: it's \
-                     the `rpmostree/live-apply` ref in /sysroot/ostree/repo.)"
+                     them is safe (`gigamap clean os-live-apply`). (For experts: it's the \
+                     `rpmostree/live-apply` ref in /sysroot/ostree/repo.)"
                 .into(),
         });
     }
@@ -622,6 +660,29 @@ pub fn suggestions(deps: &[Deployment], storage: &OsStorage) -> Vec<Suggestion> 
             actions: vec![Action::RemovePreviousVersions {
                 unpin: pinned.iter().map(|&i| deps[i].id.clone()).collect(),
             }],
+        });
+    }
+
+    if let Some(live) = storage
+        .holders
+        .iter()
+        .find(|h| h.leftover && h.reference == LIVE_APPLY_REF)
+        .filter(|h| storage.error.is_none() && h.exclusive_bytes > 0)
+    {
+        out.push(Suggestion {
+            kind: "os-live-apply".into(),
+            title: "Leftover live-change system files".into(),
+            detail: "At some point, changes were applied to an earlier version of your system \
+                     without restarting (`rpm-ostree apply-live`). rpm-ostree saved those files \
+                     under a name (`rpmostree/live-apply`) it normally drops later, but left it \
+                     behind. Your running system doesn't use them. Removing the leftover \
+                     reference and running `rpm-ostree cleanup -b` frees the space without \
+                     touching any installed system version."
+                .into(),
+            risk: Risk::Caution,
+            bytes: live.exclusive_bytes,
+            items: vec![format!("{LIVE_APPLY_REF} (in {REPO})")],
+            actions: vec![Action::RemoveLiveApplyRef],
         });
     }
 
@@ -876,6 +937,21 @@ mod tests {
         // The live-apply ref keeps the shared file: removing both frees more.
         let both = really_frees(&repo, &["ostree/0/1/1", layer, "rpmostree/live-apply"]);
         assert!(both >= size.exclusive_bytes - size.local_bytes + 100_000);
+
+        // Stale live-apply ref can be removed; active live-apply (stamp present) is refused.
+        let (ref_bytes, unused_bytes) = check_live_apply_removal(&host, &mut deps)
+            .unwrap()
+            .expect("leftover live-apply ref present");
+        assert_eq!(ref_bytes, h.exclusive_bytes);
+        assert_eq!(unused_bytes, s.unused_bytes);
+        let stamp = root.join(format!(
+            "run/ostree/deployment-state/{}.{}/rpmostree-is-live.stamp",
+            deps[0].checksum, deps[0].serial
+        ));
+        fs::create_dir_all(stamp.parent().unwrap()).unwrap();
+        fs::write(&stamp, b"").unwrap();
+        assert!(check_live_apply_removal(&host, &mut deps).is_err());
+
         fs::remove_dir_all(&root).unwrap();
     }
 }

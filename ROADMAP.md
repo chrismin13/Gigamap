@@ -38,7 +38,7 @@ Operating system
 - [x] Size of each system version: walk ostree commits (GVariant objects in `/sysroot/ostree/repo`) to find objects only one version uses. ✔ A scratch ostree repo with two commits sharing files gives the exact expected sizes; read-only on this machine once an update leaves a previous version.
 - [ ] Actions: remove previous version (`rpm-ostree cleanup -r`), clear update cache (`cleanup -m`), unpin. "Review" risk, with clear wording about losing the way back. Built (`clean os-previous`, `os-pinned`, `os-update-cache`); previews checked. 👤 First real run by the owner.
 - [x] `/boot` filling up: warn above 80% with a plain explanation.
-- [ ] Action: remove a leftover `rpmostree/live-apply` ref (rpm-ostree never drops it if the running version wasn't live-changed; 10 GB here). Needs `/sysroot` writable in a private mount namespace, then `rpm-ostree cleanup -b`. 👤 First real run by the owner.
+- [ ] Action: remove a leftover `rpmostree/live-apply` ref (rpm-ostree never drops it if the running version wasn't live-changed; 10 GB here). Needs `/sysroot` writable in a private mount namespace, then `rpm-ostree cleanup -b`. Built (`clean os-live-apply`); preview checked. 👤 First real run by the owner.
 
 Snapshots
 - [x] List snapshots from snapper, Timeshift and btrfs-assistant with name, date and "frees if deleted" (from sampling). ✔ Fixture with a snapper-style layout.
