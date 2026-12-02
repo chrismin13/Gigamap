@@ -78,7 +78,7 @@ Pages
 - [x] Overview: disk bar, categories with short explanations, "worth knowing" cards, "could be freed" summary.
 - [ ] "Unlock exact sizes" button: starts the worker (pkexec), shows progress, upgrades numbers in place. (Built: shared root worker, in-place progress bar, cancel, refusal dialog.) 👤 Check the prompt.
 - [x] Category pages with drill-down: folder tree, Flatpak runtimes (which apps share them), containers, system versions, snapshots.
-- [ ] Folder explorer: treemap or sunburst plus sortable list; open in Files; copy path.
+- [x] Folder explorer: treemap or sunburst plus sortable list; open in Files; copy path.
 - [ ] Cleanup page: checkable suggestions, preview of exactly what goes, apply, results with space actually freed.
 - [ ] "What's this?" help on every advanced term; details panes with exact numbers for power users.
 - [ ] Adaptive layout (narrow windows, 1280×800), dark mode, keyboard navigation.

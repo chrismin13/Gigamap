@@ -6,9 +6,11 @@
 
 mod alerts;
 mod category;
+mod explorer;
 mod help;
 mod jobs;
 mod overview;
+mod treemap;
 mod widgets;
 
 use std::cell::{Cell, RefCell};
@@ -40,6 +42,7 @@ const PAGES: &[&str] = &[
     "overview",
     "unlock",
     "glossary",
+    "explorer",
     "category-flatpak",
     "category-containers",
     "category-os",
@@ -258,7 +261,7 @@ fn register_actions(gtk_app: &adw::Application, app: &Rc<App>) {
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
                 .unwrap_or_else(|| PathBuf::from("/"));
-            open_folder_placeholder(&a, home);
+            open_folder(&a, home, None);
         }),
     );
 
@@ -464,6 +467,14 @@ fn finish_screenshot_after_report(app: &Rc<App>, elevated: bool) {
             help::show_glossary(&app.window);
             capture_later(app);
         }
+        Some("explorer") => {
+            let target = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| PathBuf::from("/"));
+            let a = app.clone();
+            open_folder(app, target, Some(Box::new(move || capture_later(&a))));
+        }
         Some(p) if p.starts_with("category-") => {
             let id = &p["category-".len()..];
             open_category(app, id);
@@ -484,7 +495,7 @@ fn apply_report(app: &Rc<App>, report: Report) {
     let a4 = app.clone();
     let cb = overview::Callbacks {
         open_category: Rc::new(move |id| open_category(&a1, &id)),
-        open_folder: Rc::new(move |path| open_folder_placeholder(&a2, path)),
+        open_folder: Rc::new(move |path| open_folder(&a2, path, None)),
         open_cleanup: Rc::new(move || open_cleanup_placeholder(&a3)),
         unlock: Rc::new(move || scan(&a4, Who::Root)),
     };
@@ -502,7 +513,7 @@ fn open_category(app: &Rc<App>, id: &str) {
     let ctx = category::Context {
         window: app.window.clone(),
         toasts: app.toasts.clone(),
-        open_folder: Rc::new(move |path| open_folder_placeholder(&a1, path)),
+        open_folder: Rc::new(move |path| open_folder(&a1, path, None)),
         open_cleanup: Rc::new(move || open_cleanup_placeholder(&a2)),
         unlock: Rc::new(move || scan(&a3, Who::Root)),
     };
@@ -510,13 +521,15 @@ fn open_category(app: &Rc<App>, id: &str) {
     app.nav.push(&page);
 }
 
-fn open_folder_placeholder(app: &Rc<App>, path: PathBuf) {
-    let t = adw::Toast::new(&format!(
-        "Folder explorer for {} coming next",
-        path.display()
-    ));
-    t.set_timeout(2);
-    app.toasts.add_toast(t);
+fn open_folder(app: &Rc<App>, path: PathBuf, on_ready: Option<Box<dyn FnOnce()>>) {
+    let ctx = explorer::Context {
+        window: app.window.clone(),
+        toasts: app.toasts.clone(),
+        root: app.root.clone(),
+        elevated: app.elevated.get(),
+    };
+    let page = explorer::build_page(path, ctx, on_ready);
+    app.nav.push(&page);
 }
 
 fn open_cleanup_placeholder(app: &Rc<App>) {
