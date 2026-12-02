@@ -224,6 +224,7 @@ fn build_disk_hero(f: &FsReport) -> gtk::Box {
         exp.add_row(&row);
     };
 
+    let exact = |n: u64| format!("{} ({})", human(n), widgets::exact_bytes(n));
     add_kv(
         "Disk size",
         &widgets::exact_bytes(f.size),
@@ -234,37 +235,62 @@ fn build_disk_hero(f: &FsReport) -> gtk::Box {
         "Used on disk",
         &widgets::exact_bytes(f.used),
         human(f.used),
-        None,
+        Some(Term::OnDisk),
+    );
+    add_kv(
+        "Free (estimated)",
+        &widgets::exact_bytes(f.free_estimate),
+        human(f.free_estimate),
+        Some(Term::FreeSpace),
     );
     if !f.mount_point.as_os_str().is_empty() {
         add_kv("Mount point", "", f.mount_point.display().to_string(), None);
     }
     if f.is_btrfs() {
+        let space = |name: &str, sp: &gigamap_core::btrfs::Space, term: Option<Term>| {
+            add_kv(
+                name,
+                &format!(
+                    "{} used of {} allocated ({:.0}% full, {:.1}× copies, {} on disk)",
+                    exact(sp.used),
+                    human(sp.total),
+                    sp.fill() * 100.0,
+                    sp.ratio(),
+                    exact(sp.disk_total)
+                ),
+                human(sp.disk_used),
+                term,
+            )
+        };
+        space("Data", &f.fs.data, None);
+        space("Metadata", &f.fs.metadata, Some(Term::Metadata));
+        space("System", &f.fs.system, None);
         add_kv(
-            "Data space",
-            &format!(
-                "{} used of {} allocated",
-                human(f.fs.data.used),
-                human(f.fs.data.total)
-            ),
-            human(f.fs.data.disk_used),
-            None,
+            "Unallocated",
+            &widgets::exact_bytes(f.unallocated),
+            human(f.unallocated),
+            Some(Term::Unallocated),
         );
-        add_kv(
-            "Metadata",
-            &format!(
-                "{} used of {} allocated ({:.0}% full, {:.1}× copies)",
-                human(f.fs.metadata.used),
-                human(f.fs.metadata.total),
-                f.fs.metadata.fill() * 100.0,
-                f.fs.metadata.ratio()
-            ),
-            human(f.metadata_on_disk),
-            Some(Term::Metadata),
-        );
-        add_kv("Unallocated", "", human(f.unallocated), Some(Term::Balance));
         if f.fs.global_reserve > 0 {
-            add_kv("Global reserve", "", human(f.fs.global_reserve), None);
+            add_kv(
+                "Global reserve",
+                &widgets::exact_bytes(f.fs.global_reserve),
+                human(f.fs.global_reserve),
+                Some(Term::GlobalReserve),
+            );
+        }
+        if let Some(s) = &f.sampled {
+            let worst = s.categories.iter().map(|c| c.margin).max().unwrap_or(0);
+            add_kv(
+                "Exact sizes",
+                &format!(
+                    "Sampled in {:.1} s, each size ±{}",
+                    s.elapsed.as_secs_f64(),
+                    human(worst)
+                ),
+                "yes".into(),
+                Some(Term::Margin),
+            );
         }
     }
     if !f.fs.devices.is_empty() {
@@ -305,7 +331,9 @@ fn build_findings_group(
 
         // Attach contextual "What's this?" if the finding mentions an advanced term.
         let lower = format!("{} {}", x.title, x.detail).to_lowercase();
-        if lower.contains("balance") {
+        if lower.contains("reserved") {
+            row.add_suffix(&help::help_button(Term::Unallocated));
+        } else if lower.contains("balance") {
             row.add_suffix(&help::help_button(Term::Balance));
         } else if lower.contains("metadata") {
             row.add_suffix(&help::help_button(Term::Metadata));
@@ -427,6 +455,7 @@ fn build_categories_group(f: &FsReport, cb: &Callbacks) -> Option<adw::Preferenc
                 None,
             );
             row.add_prefix(&gtk::Image::from_icon_name("dialog-information-symbolic"));
+            row.add_suffix(&help::help_button(Term::DeletedInUse));
             g.add(&row);
         }
     } else if b.unaccounted > 1 << 20 {
@@ -450,7 +479,7 @@ fn build_categories_group(f: &FsReport, cb: &Callbacks) -> Option<adw::Preferenc
             None,
         );
         row.add_prefix(&gtk::Image::from_icon_name("dialog-information-symbolic"));
-        row.add_suffix(&help::help_button(Term::ExactSizes));
+        row.add_suffix(&help::help_button(Term::OnDisk));
         g.add(&row);
     }
 

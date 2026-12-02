@@ -26,6 +26,17 @@ pub enum Term {
     HardLink,
     TrashVsDelete,
     Btrfs,
+    OnDisk,
+    Unallocated,
+    GlobalReserve,
+    FreeSpace,
+    Margin,
+    DeletedInUse,
+    SharedCopies,
+    OsImage,
+    OsRepository,
+    LiveApply,
+    Checksum,
 }
 
 impl Term {
@@ -51,6 +62,17 @@ impl Term {
         Term::HardLink,
         Term::TrashVsDelete,
         Term::Btrfs,
+        Term::OnDisk,
+        Term::Unallocated,
+        Term::GlobalReserve,
+        Term::FreeSpace,
+        Term::Margin,
+        Term::DeletedInUse,
+        Term::SharedCopies,
+        Term::OsImage,
+        Term::OsRepository,
+        Term::LiveApply,
+        Term::Checksum,
     ];
 
     pub fn title(self) -> &'static str {
@@ -76,6 +98,17 @@ impl Term {
             Term::HardLink => "Hard link",
             Term::TrashVsDelete => "Trash or delete",
             Term::Btrfs => "Btrfs",
+            Term::OnDisk => "On disk vs. counted",
+            Term::Unallocated => "Unallocated",
+            Term::GlobalReserve => "Global reserve",
+            Term::FreeSpace => "Free (estimate)",
+            Term::Margin => "Margin (±)",
+            Term::DeletedInUse => "Deleted, still open",
+            Term::SharedCopies => "Shared copies (reflinks)",
+            Term::OsImage => "System image",
+            Term::OsRepository => "OS repository",
+            Term::LiveApply => "Live-apply leftover",
+            Term::Checksum => "Checksum",
         }
     }
 
@@ -137,6 +170,33 @@ impl Term {
             Term::Btrfs => {
                 "Copy-on-write filesystem with compression, snapshots and shared extents."
             }
+            Term::OnDisk => {
+                "Counted adds up file sizes. On disk is the real space, after compression and sharing."
+            }
+            Term::Unallocated => {
+                "Space not yet reserved for data or metadata. When it runs out, metadata can't grow."
+            }
+            Term::GlobalReserve => {
+                "Space btrfs keeps to delete files when full. Not usable for files."
+            }
+            Term::FreeSpace => {
+                "Room left in data chunks plus unallocated space. Compression changes what really fits."
+            }
+            Term::Margin => {
+                "Exact sizes are sampled. The real size is within ± of the number, 95% of the time."
+            }
+            Term::DeletedInUse => "Deleted files a program still has open. Freed when it closes.",
+            Term::SharedCopies => {
+                "Copies share stored data until one changes. Deleting one frees nothing while another remains."
+            }
+            Term::OsImage => "The published image updates come from. Rebasing switches it.",
+            Term::OsRepository => {
+                "One store for every system version's files. Shared files are stored once."
+            }
+            Term::LiveApply => {
+                "Files from changes applied without restarting. Safe to remove when left behind."
+            }
+            Term::Checksum => "Fingerprint of this exact system version.",
         }
     }
 
@@ -164,6 +224,22 @@ impl Term {
             ),
             Term::Balance => {
                 Some("Filtered (-dusage=0→5→10→20): only rewrites chunks below that fill.")
+            }
+            Term::OnDisk => {
+                Some("Counted: Σ st_blocks × 512 (hard links once). On disk: extent sampling.")
+            }
+            Term::Unallocated => {
+                Some("Device size minus all block groups, from /sys/fs/btrfs/UUID/allocation.")
+            }
+            Term::FreeSpace => Some("Like “Free (estimated)” in `btrfs filesystem usage`."),
+            Term::Margin => Some("1.96 × √(p(1−p)/n) × sampled space."),
+            Term::OsRepository => Some("/sysroot/ostree/repo, SHA-256 content-addressed objects."),
+            Term::LiveApply => {
+                Some("Ref rpmostree/live-apply; removed, then `rpm-ostree cleanup -b`.")
+            }
+            Term::Checksum => Some("SHA-256 of the ostree commit."),
+            Term::SharedCopies => {
+                Some("Found with FIEMAP or LOGICAL_INO; deduped with FIDEDUPERANGE.")
             }
             _ => None,
         }

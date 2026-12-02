@@ -674,7 +674,9 @@ fn build_os(body: &gtk::Box, report: &Report, ctx: &Context) {
                     .title("Image")
                     .subtitle(img)
                     .use_markup(false)
+                    .subtitle_selectable(true)
                     .build();
+                row.add_suffix(&help::help_button(Term::OsImage));
                 exp.add_row(&row);
             }
             if !d.layered_packages.is_empty() {
@@ -708,7 +710,9 @@ fn build_os(body: &gtk::Box, report: &Report, ctx: &Context) {
                 .title("Commit")
                 .subtitle(&d.checksum)
                 .use_markup(false)
+                .subtitle_selectable(true)
                 .build();
+            id_row.add_suffix(&help::help_button(Term::Checksum));
             exp.add_row(&id_row);
 
             g.add(&exp);
@@ -717,7 +721,7 @@ fn build_os(body: &gtk::Box, report: &Report, ctx: &Context) {
     }
 
     if let Some(os) = &report.os_storage {
-        let g = widgets::group("OSTree Repository", None);
+        let g = widgets::group_with_help("OSTree Repository", None, Term::OsRepository);
         g.add(&widgets::size_row(
             "Repository",
             "/sysroot/ostree/repo",
@@ -749,6 +753,9 @@ fn build_os(body: &gtk::Box, report: &Report, ctx: &Context) {
             );
             if h.leftover {
                 row.add_prefix(&widgets::pill("Leftover", "pill-caution"));
+            }
+            if h.reference.contains("live-apply") {
+                row.add_suffix(&help::help_button(Term::LiveApply));
             }
             g.add(&row);
         }
@@ -1354,18 +1361,22 @@ fn build_technical_details(c: &CategoryUsage) -> gtk::ListBox {
 
     add_kv("Category ID", c.id.clone(), None);
     add_kv(
-        "Reported on-disk size",
+        if c.margin.is_some() {
+            "Size on disk (measured)"
+        } else {
+            "Size on disk (estimated)"
+        },
         format!("{} ({})", human(c.bytes), widgets::exact_bytes(c.bytes)),
-        None,
+        Some(Term::OnDisk),
     );
     add_kv(
-        "Folder-walk referenced size",
+        "Counted size",
         format!(
             "{} ({})",
             human(c.referenced_bytes),
             widgets::exact_bytes(c.referenced_bytes)
         ),
-        None,
+        Some(Term::OnDisk),
     );
     if let Some(ex) = c.exclusive_bytes {
         add_kv(
@@ -1376,9 +1387,9 @@ fn build_technical_details(c: &CategoryUsage) -> gtk::ListBox {
     }
     if let Some(m) = c.margin {
         add_kv(
-            "95% sampling margin",
-            format!("±{}", human(m)),
-            Some(Term::ExactSizes),
+            "Margin",
+            format!("±{} ({})", human(m), widgets::exact_bytes(m)),
+            Some(Term::Margin),
         );
     }
     add_kv("Files counted", widgets::fmt_count(c.files), None);

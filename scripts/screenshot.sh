@@ -6,14 +6,15 @@
 #   scripts/screenshot.sh <page> [out.png] [WIDTHxHEIGHT]
 #
 # Pages: scanning, overview, unlock (tries to unlock exact sizes and shows
-# the result). Default output: target/screenshots/<page>.png; default width
+# the result), cleanup, settings… (`PAGES` in gigamap-gtk). Default output: target/screenshots/<page>.png; default width
 # 960. Long pages are captured whole: the window grows instead of scrolling
 # (set GIGAMAP_SCREENSHOT_FULL=0 to keep the requested window height).
 # The desktop's style is ignored so screenshots look the same everywhere; set
-# ADW_DEBUG_COLOR_SCHEME=prefer-dark to see dark mode.
+# ADW_DEBUG_COLOR_SCHEME=prefer-dark to see dark mode, and
+# GIGAMAP_SCREENSHOT_EXPAND=1 to open every expandable row.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-page=${1:?usage: $0 <scanning|overview|unlock> [out.png] [WIDTHxHEIGHT]}
+page=${1:?usage: $0 <page> [out.png] [WIDTHxHEIGHT]}
 out=${2:-$root/target/screenshots/$page.png}
 size=${3:-960x760}
 mkdir -p "$(dirname "$out")" "$root/target/screenshots"

@@ -190,7 +190,6 @@ fn build(gtk_app: &adw::Application, screenshot: Option<Screenshot>) {
         if let Some((w, h)) = shot.size {
             app.window.set_default_size(w, h);
         }
-        let _ = shot.full;
     }
 
     register_actions(gtk_app, &app);
@@ -655,16 +654,24 @@ fn show_about(parent: &adw::ApplicationWindow) {
 fn capture_later(app: &Rc<App>) {
     let app = app.clone();
     let (mut tries, mut ready_for) = (0, 0);
+    let expand = std::env::var_os("GIGAMAP_SCREENSHOT_EXPAND").is_some();
     glib::timeout_add_local(Duration::from_millis(100), move || {
         tries += 1;
         let w = &app.window;
+        // Open every expandable row, again until nothing changes.
+        if expand && unfold(w.upcast_ref()) {
+            ready_for = 0;
+            return glib::ControlFlow::Continue;
+        }
+
         let shown = |x: &gtk::Widget| x.is_mapped() && x.width() > 0;
         let ready = shown(w.upcast_ref())
             && w.visible_dialog()
                 .is_none_or(|d| shown(d.upcast_ref()) && d.child().is_none_or(|c| shown(&c)));
         ready_for = if ready { ready_for + 1 } else { 0 };
         let result = if ready_for >= 5 {
-            capture(w, &app.screenshot.as_ref().expect("screenshot mode").out)
+            let shot = app.screenshot.as_ref().expect("screenshot mode");
+            capture(w, &shot.out, shot.full)
         } else {
             Err(anyhow::anyhow!("the window never appeared"))
         };
@@ -683,12 +690,75 @@ fn capture_later(app: &Rc<App>) {
     });
 }
 
+/// For screenshots: open every visible expandable row. Returns whether
+/// anything changed.
+fn unfold(w: &gtk::Widget) -> bool {
+    let mut changed = false;
+    if let Some(er) = w.downcast_ref::<adw::ExpanderRow>()
+        && w.is_mapped()
+        && er.enables_expansion()
+        && !er.is_expanded()
+    {
+        er.set_expanded(true);
+        changed = true;
+    }
+    let mut c = w.first_child();
+    while let Some(x) = c {
+        changed |= unfold(&x);
+        c = x.next_sibling();
+    }
+    changed
+}
+
+/// The content of the biggest visible scrolled area, if it's longer than
+/// what's shown (it's laid out at full length, only drawn clipped).
+fn long_content(w: &gtk::Widget) -> Option<gtk::Widget> {
+    let mut best: Option<gtk::Widget> = None;
+    let mut stack = vec![w.clone()];
+    while let Some(x) = stack.pop() {
+        if !x.is_mapped() {
+            continue;
+        }
+        if let Some(sw) = x.downcast_ref::<gtk::ScrolledWindow>()
+            && let Some(child) = sw.child().map(|c| match c.downcast_ref::<gtk::Viewport>() {
+                Some(v) => v.child().unwrap_or(c),
+                None => c,
+            })
+            && child.height() > sw.height()
+            && best.as_ref().is_none_or(|b| child.height() > b.height())
+        {
+            best = Some(child);
+        }
+        let mut c = x.first_child();
+        while let Some(y) = c {
+            c = y.next_sibling();
+            stack.push(y);
+        }
+    }
+    best
+}
+
 /// Render `window` to a PNG with GTK's software renderer, so no screen or
 /// graphics card is needed.
-fn capture(window: &adw::ApplicationWindow, out: &std::path::Path) -> Result<()> {
-    let (w, h) = (window.width(), window.height());
-    let paintable = gtk::WidgetPaintable::new(Some(window));
+/// With `full`, a long scrolled page is captured whole (its content only,
+/// without the header bar).
+fn capture(window: &adw::ApplicationWindow, out: &std::path::Path, full: bool) -> Result<()> {
+    let target: gtk::Widget = match full.then(|| long_content(window.upcast_ref())).flatten() {
+        Some(content) => content,
+        None => window.clone().upcast(),
+    };
+    let (w, h) = (target.width(), target.height());
     let snapshot = gtk::Snapshot::new();
+    if target != *window.upcast_ref::<gtk::Widget>() {
+        // The content has no background of its own.
+        let bg = if adw::StyleManager::default().is_dark() {
+            gtk::gdk::RGBA::new(0.133, 0.133, 0.149, 1.0)
+        } else {
+            gtk::gdk::RGBA::new(0.98, 0.98, 0.984, 1.0)
+        };
+        snapshot.append_color(&bg, &gtk::graphene::Rect::new(0.0, 0.0, w as f32, h as f32));
+    }
+    let paintable = gtk::WidgetPaintable::new(Some(&target));
     paintable.snapshot(&snapshot, w as f64, h as f64);
     let node = snapshot.to_node().context("nothing was drawn")?;
     let renderer = gtk::gsk::CairoRenderer::new();

@@ -80,7 +80,7 @@ Pages
 - [x] Category pages with drill-down: folder tree, Flatpak runtimes (which apps share them), containers, system versions, snapshots.
 - [x] Folder explorer: treemap or sunburst plus sortable list; open in Files; copy path.
 - [ ] Cleanup page: checkable suggestions, preview of exactly what goes, apply, results with space actually freed. (Built: snapshots chosen one by one, dry-run preview, your files cleaned as you and system-wide ones through the administrator worker, free space measured before and after. Checked with a real worker on a fake home (bwrap) and `GIGAMAP_DRY_RUN=1`.) 👤 First real apply from the GUI, including one system-wide action (password prompt).
-- [ ] "What's this?" help on every advanced term; details panes with exact numbers for power users.
+- [x] "What's this?" help on every advanced term; details panes with exact numbers for power users.
 - [ ] Adaptive layout (narrow windows, 1280×800), dark mode, keyboard navigation.
 - [ ] 👤 Visual review against GNOME HIG, then fixes.
 
