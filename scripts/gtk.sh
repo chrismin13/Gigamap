@@ -58,7 +58,7 @@ shift
 exec flatpak run --no-documents-portal \
     "$network" --share=ipc \
     --socket=wayland --socket=fallback-x11 --device=dri \
-    --talk-name=org.freedesktop.Flatpak \
+    --talk-name=org.freedesktop.Flatpak --own-name=com.chrismin13.Gigamap \
     --filesystem="$root" --filesystem="$cargo_home" \
     --env=CARGO_HOME="$cargo_home" \
     --env=CARGO_TARGET_DIR="$root/target/sdk" \
