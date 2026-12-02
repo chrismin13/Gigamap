@@ -5,10 +5,13 @@ use std::sync::atomic::AtomicU64;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::appcaches::{self, AppCachesReport};
 use crate::btrfs::{self, BtrfsFs};
 use crate::categories::{CATEGORIES, Rules};
 use crate::containers::{self, ContainersReport};
+use crate::coredumps::{self, CoreDumpReport};
 use crate::devcaches::{self, DevCachesReport};
+use crate::docker;
 use crate::flatpak::{self, FlatpakReport};
 use crate::host::Host;
 use crate::mounts;
@@ -19,6 +22,7 @@ use crate::snapshots::{self, SnapshotList};
 use crate::steam::{self, SteamReport};
 use crate::suggest::{self, Suggestion};
 use crate::users::{self, User};
+use crate::vms::{self, VmReport};
 use crate::volumes::{self, Volume};
 
 const GIB: u64 = 1 << 30;
@@ -49,6 +53,12 @@ pub struct Report {
     /// Developer tools' caches (detail inside the categories' totals).
     #[serde(default)]
     pub dev_caches: Option<DevCachesReport>,
+    /// Docker storage: the system-wide one and each user's rootless one.
+    pub docker: Option<Vec<docker::Store>>,
+    pub vms: Option<VmReport>,
+    pub crash_dumps: Option<CoreDumpReport>,
+    /// Caches worth naming: web browsers' and thumbnails.
+    pub app_caches: Option<AppCachesReport>,
     /// What could be freed, safest first.
     pub suggestions: Vec<Suggestion>,
     /// Whether we ran as root (affects how much the scan could see).
@@ -131,38 +141,67 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
     let (providers, filesystems) = rayon::join(
         || {
             opts.scan.then(|| {
-                rayon::join(
+                let (((f, c), os), ((st, dc), (d, (v, cd)))) = rayon::join(
                     || {
                         rayon::join(
-                            || flatpak::analyze(host, &users),
-                            || containers::analyze(host, &users),
-                        )
-                    },
-                    || {
-                        rayon::join(
+                            || {
+                                rayon::join(
+                                    || flatpak::analyze(host, &users),
+                                    || containers::analyze(host, &users),
+                                )
+                            },
                             || {
                                 let mut deps = deployments.clone()?;
                                 let storage = ostree::analyze(host, &mut deps);
                                 Some((deps, storage))
                             },
+                        )
+                    },
+                    || {
+                        rayon::join(
                             || {
                                 rayon::join(
                                     || steam::analyze(host, &users),
                                     || devcaches::analyze(host, &users),
                                 )
                             },
+                            || {
+                                rayon::join(
+                                    || docker::analyze(host, &users),
+                                    || {
+                                        rayon::join(
+                                            || vms::analyze(host, &users),
+                                            || coredumps::analyze(host, &users),
+                                        )
+                                    },
+                                )
+                            },
                         )
                     },
-                )
+                );
+                // Needs the Flatpak list to find Flatpak browsers' caches.
+                let ac = appcaches::analyze(host, &users, &f);
+                (f, c, os, st, dc, d, v, cd, ac)
             })
         },
         || build_filesystems(host, opts, progress, &all_mounts, &rules, privileged),
     );
-    let (core, more) = providers.unzip();
-    let (flatpak, containers) = core.unzip();
-    let (os, apps) = more.unzip();
-    let (steam, dev_caches) = apps.unzip();
-    let os_storage = os.flatten().map(|(deps, storage)| {
+    let (flatpak, containers, os, steam, dev_caches, docker, vms, crash_dumps, app_caches) =
+        match providers {
+            Some((f, c, os, st, dc, d, v, cd, ac)) => (
+                Some(f),
+                Some(c),
+                os,
+                Some(st),
+                Some(dc),
+                Some(d),
+                Some(v),
+                Some(cd),
+                Some(ac),
+            ),
+            None => (None, None, None, None, None, None, None, None, None),
+        };
+    let os_storage = os.map(|(deps, storage)| {
         deployments = Some(deps);
         storage
     });
@@ -183,6 +222,13 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
     }
     suggestions.extend(steam.iter().flat_map(steam::suggestions));
     suggestions.extend(dev_caches.iter().flat_map(devcaches::suggestions));
+    if let (Some(d), Some(v), Some(cd), Some(ac)) = (&docker, &vms, &crash_dumps, &app_caches) {
+        suggestions.extend(docker::suggestions(d));
+        suggestions.extend(vms::suggestions(v));
+        suggestions.extend(coredumps::suggestions(cd));
+        suggestions.extend(appcaches::suggestions(ac));
+        appcaches::adjust_user_caches(&mut suggestions, ac);
+    }
     suggest::tidy(&mut suggestions);
     // Not through `tidy`: without --root snapshot sizes are unknown (0).
     if opts.scan {
@@ -208,6 +254,10 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
         containers,
         steam,
         dev_caches,
+        docker,
+        vms,
+        crash_dumps,
+        app_caches,
         suggestions,
         privileged,
     })

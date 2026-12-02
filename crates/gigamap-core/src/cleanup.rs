@@ -20,8 +20,11 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::appcaches;
 use crate::containers;
+use crate::coredumps;
 use crate::devcaches::{self, DevTool};
+use crate::docker;
 use crate::du;
 use crate::flatpak::{self, RefKind};
 use crate::host::Host;
@@ -32,6 +35,7 @@ use crate::steam;
 use crate::suggest::Risk;
 use crate::trash;
 use crate::users::{self, User};
+use crate::vms;
 
 const MIB: u64 = 1 << 20;
 
@@ -101,6 +105,20 @@ pub enum Action {
     /// Clear one developer tool's download/build cache, with the tool's own
     /// command when it's installed.
     ClearDevCache { user: String, tool: DevTool },
+    /// Remove Docker images no container uses (`owner` "root" is the
+    /// system-wide Docker, otherwise that user's rootless one).
+    DockerRemoveImages {
+        owner: String,
+        image_ids: Vec<String>,
+    },
+    /// Delete Docker's unused build cache (`docker builder prune`).
+    DockerPruneBuildCache { owner: String },
+    /// Move a user's virtual machine disk images no VM uses to their trash.
+    TrashVmImages { user: String, paths: Vec<PathBuf> },
+    /// Delete crash dumps (file names in /var/lib/systemd/coredump).
+    RemoveCrashDumps { files: Vec<String> },
+    /// Clear web browsers' caches (browser ids or Flatpak app ids).
+    ClearBrowserCaches { user: String, browsers: Vec<String> },
 }
 
 /// Who has to run an action.
@@ -118,17 +136,28 @@ impl Action {
             | Action::EmptyTrash { user }
             | Action::RemoveAppData { user, .. }
             | Action::ClearShaderCache { user, .. }
-            | Action::ClearDevCache { user, .. } => Runner::User(user.clone()),
+            | Action::ClearDevCache { user, .. }
+            | Action::TrashVmImages { user, .. }
+            | Action::ClearBrowserCaches { user, .. } => Runner::User(user.clone()),
             Action::VacuumJournal { .. }
             | Action::RemovePreviousVersions { .. }
             | Action::ClearUpdateCache
-            | Action::DeleteSnapshots { .. } => Runner::Root,
+            | Action::DeleteSnapshots { .. }
+            | Action::RemoveCrashDumps { .. } => Runner::Root,
             Action::FlatpakRemoveRuntimes { installation, .. } => match installation {
                 Scope::System => Runner::Root,
                 Scope::User(u) => Runner::User(u.clone()),
             },
             Action::RemoveImages { owner, .. } if owner == "root" => Runner::Root,
             Action::RemoveImages { owner, .. } => Runner::User(owner.clone()),
+            Action::DockerRemoveImages { owner, .. } | Action::DockerPruneBuildCache { owner }
+                if owner == "root" =>
+            {
+                Runner::Root
+            }
+            Action::DockerRemoveImages { owner, .. } | Action::DockerPruneBuildCache { owner } => {
+                Runner::User(owner.clone())
+            }
         }
     }
 }
@@ -215,10 +244,14 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
             let u = find_user(host, user)?;
             let dir = u.home.join(".cache");
             let names: Vec<String> = match entries {
-                // Developer tools' caches have their own actions.
+                // Developer tools' and browsers' caches have their own
+                // actions (the browsers' first checks the browser is closed).
                 None => list_names(host, &dir)
                     .into_iter()
-                    .filter(|n| !LIVE_CACHE_ENTRIES.contains(&n.as_str()))
+                    .filter(|n| {
+                        !LIVE_CACHE_ENTRIES.contains(&n.as_str())
+                            && !appcaches::is_browser_cache_entry(n)
+                    })
                     .filter(|n| !devcaches::dot_cache_entries().any(|d| d == n))
                     .collect(),
                 Some(e) => {
@@ -498,6 +531,37 @@ pub fn plan(host: &Host, action: &Action) -> Result<Plan> {
             let title = devcaches::plan_clear(host, &u, *tool, &mut items, &mut steps)?;
             (title, Risk::Safe)
         }
+        Action::DockerRemoveImages { owner, image_ids } => {
+            docker::plan_remove_images(host, owner, image_ids, &mut items, &mut steps)?;
+            (
+                format!("Remove unused Docker images ({owner}'s)"),
+                Risk::Caution,
+            )
+        }
+        Action::DockerPruneBuildCache { owner } => {
+            docker::plan_prune_build_cache(host, owner, &mut items, &mut steps)?;
+            (
+                format!("Clear Docker's build cache ({owner}'s)"),
+                Risk::Safe,
+            )
+        }
+        Action::TrashVmImages { user, paths } => {
+            let u = find_user(host, user)?;
+            vms::plan_trash(host, &u, paths, &mut items, &mut steps)?;
+            (
+                format!("Move {user}'s unused virtual machine disks to the trash"),
+                Risk::Caution,
+            )
+        }
+        Action::RemoveCrashDumps { files } => {
+            coredumps::plan_remove(host, files, &mut items, &mut steps)?;
+            ("Delete crash dumps".into(), Risk::Safe)
+        }
+        Action::ClearBrowserCaches { user, browsers } => {
+            let u = find_user(host, user)?;
+            appcaches::plan_clear_browsers(host, &u, browsers, &mut items, &mut steps)?;
+            (format!("Clear {user}'s web browser caches"), Risk::Safe)
+        }
     };
     // An action either deletes or moves to the trash, never a mix.
     let total = together.unwrap_or_else(|| items.iter().map(|i| i.bytes).sum());
@@ -608,6 +672,7 @@ mod tests {
             ".cache/app/x",
             ".cache/pip/wheels",
             ".cache/thumbnails",
+            ".cache/mozilla/firefox",
             ".local/share/Trash/files/old",
             ".local/share/Trash/info",
             ".var/app/org.Gone/config",
@@ -643,14 +708,15 @@ mod tests {
             entries: None,
         };
         let p = plan(&host, &action).unwrap();
-        // app, link-to-docs, loose, thumbnails; pip has its own action.
+        // app, link-to-docs, loose, thumbnails; pip has its own action, and
+        // the browser's cache its own cleanup that checks it's closed.
         assert_eq!(p.steps.len(), 4);
         assert!(p.bytes >= 100_000);
         let out = apply(&host, &action).unwrap();
         assert!(out.ok(), "{:?}", out.results);
         assert_eq!(
             list_names(&host, Path::new("/var/home/tester/.cache")),
-            ["pip"]
+            ["mozilla", "pip"]
         );
         assert_eq!(
             fs::read(home.join("Documents/keep.txt")).unwrap(),

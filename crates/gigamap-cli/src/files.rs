@@ -276,7 +276,7 @@ fn extras(e: &FileEntry) -> String {
 }
 
 /// `YYYY-MM-DD` (UTC) of a Unix time.
-fn date(secs: i64) -> String {
+pub fn date(secs: i64) -> String {
     // Howard Hinnant's days-to-civil algorithm.
     let z = secs.div_euclid(86_400) + 719_468;
     let era = z.div_euclid(146_097);

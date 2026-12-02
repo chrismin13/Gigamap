@@ -57,9 +57,9 @@ Exact numbers everywhere
 More things that use space
 - [x] Steam: library folders (`libraryfolders.vdf`), per-game sizes from app manifests, shader cache. Action: clear shader caches.
 - [x] Developer caches as named items with actions: cargo, npm/pnpm/bun, pip/uv, go, Homebrew (`brew cleanup`).
-- [ ] Virtual machine disks: real vs. apparent size of sparse images; which VM owns each.
-- [ ] Docker (rootful and rootless), alongside podman.
-- [ ] Crash dumps (`/var/lib/systemd/coredump`), thumbnails, browser caches.
+- [x] Virtual machine disks: real vs. apparent size of sparse images; which VM owns each.
+- [x] Docker (rootful and rootless), alongside podman.
+- [x] Crash dumps (`/var/lib/systemd/coredump`), thumbnails, browser caches.
 - [x] Biggest and oldest files anywhere (power users): `gigamap files --largest/--oldest`.
 
 Reach

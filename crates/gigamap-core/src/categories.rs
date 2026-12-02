@@ -43,11 +43,13 @@ pub const CATEGORIES: &[Category] = &[
     Category {
         id: "containers",
         name: "Containers & Distroboxes",
-        description: "Separate Linux environments that run inside your system, and the images they're made from",
+        description: "Separate Linux environments that run inside your system (Podman, Docker, Distrobox, Toolbox), and the images they're made from",
         patterns: &[
             "/var/lib/containers",
             "/var/lib/docker",
+            "/var/lib/containerd",
             "/var/home/*/.local/share/containers",
+            "/var/home/*/.local/share/docker",
         ],
     },
     Category {
@@ -69,9 +71,10 @@ pub const CATEGORIES: &[Category] = &[
     Category {
         id: "vms",
         name: "Virtual machines",
-        description: "Virtual computers' disks (GNOME Boxes, virt-manager)",
+        description: "Virtual computers' disks (GNOME Boxes, virt-manager, VirtualBox)",
         patterns: &[
             "/var/lib/libvirt/images",
+            "/var/home/*/VirtualBox VMs",
             "/var/home/*/.local/share/libvirt/images",
             "/var/home/*/.local/share/gnome-boxes",
             "/var/home/*/.var/app/org.gnome.Boxes",
@@ -85,9 +88,9 @@ pub const CATEGORIES: &[Category] = &[
     },
     Category {
         id: "logs",
-        name: "System logs",
-        description: "Records your system keeps of what happened, for troubleshooting",
-        patterns: &["/var/log"],
+        name: "System logs & crash reports",
+        description: "Records your system keeps of what happened, and copies of crashed programs' memory (crash dumps), for troubleshooting",
+        patterns: &["/var/log", "/var/lib/systemd/coredump"],
     },
     Category {
         id: "caches",
@@ -207,6 +210,8 @@ mod tests {
         assert_eq!(id("/var/home/linuxbrew/bin/x"), "homebrew");
         assert_eq!(id("/sysroot/ostree/repo/objects/ab/cd.file"), "os");
         assert_eq!(id("/var/lib/foo"), "system");
+        assert_eq!(id("/var/lib/systemd/coredump/core.x.zst"), "logs");
+        assert_eq!(id("/var/home/a/.local/share/docker/volumes"), "containers");
         // The scanner relies on match_dir only matching a pattern's exact depth.
         assert!(r.match_dir(Path::new("/var/home/a/.cache/pip")).is_none());
     }

@@ -4,12 +4,15 @@
 //! built as a static binary. Rule of thumb: *read* system state directly
 //! (sysfs, procfs, on-disk formats), *change* it through each system's own tool.
 
+pub mod appcaches;
 pub mod btrfs;
 pub mod btrfs_ioctl;
 pub mod categories;
 pub mod cleanup;
 pub mod containers;
+pub mod coredumps;
 pub mod devcaches;
+pub mod docker;
 pub mod du;
 pub mod files;
 pub mod flatpak;
@@ -29,5 +32,6 @@ pub mod suggest;
 pub mod trash;
 pub mod users;
 pub mod vdf;
+pub mod vms;
 pub mod volumes;
 pub mod worker;

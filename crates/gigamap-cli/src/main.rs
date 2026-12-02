@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use gigamap_core::categories::{CATEGORIES, Rules};
 use gigamap_core::cleanup::{self, Action, Plan, Runner, Step};
 use gigamap_core::containers::ContainerKind;
+use gigamap_core::docker::Source as DockerSource;
 use gigamap_core::host::Host;
 use gigamap_core::report::{self, Finding, FsReport, Report, ReportOptions, Severity, human};
 use gigamap_core::sample::SampleOptions;
@@ -518,6 +519,16 @@ fn short(s: &str, n: usize) -> String {
     }
 }
 
+/// Like `short`, but keeps the end (for paths, where the file name matters).
+fn short_left(s: &str, n: usize) -> String {
+    let len = s.chars().count();
+    if len <= n {
+        s.to_string()
+    } else {
+        format!("…{}", s.chars().skip(len - (n - 1)).collect::<String>())
+    }
+}
+
 fn print_inspect(r: &Report, id: &str, all: bool) {
     let cat = CATEGORIES
         .iter()
@@ -537,10 +548,16 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
 
     match id {
         "flatpak" => print_flatpak(r),
-        "containers" => print_containers(r),
+        "containers" => {
+            print_containers(r);
+            print_docker(r);
+        }
         "os" => print_os(r),
         "snapshots" => print_snapshots(r),
         "games" => print_steam(r),
+        "vms" => print_vms(r),
+        "logs" => print_crash_dumps(r),
+        "caches" | "flatpak-data" => print_app_caches(r, id == "caches"),
         _ => {}
     }
     if matches!(id, "caches" | "home") {
@@ -576,14 +593,16 @@ fn print_inspect(r: &Report, id: &str, all: bool) {
     }
 
     let prefixes: &[&str] = match id {
-        "flatpak" | "flatpak-data" => &["flatpak-"],
-        "containers" => &["container-"],
-        "caches" => &["user-caches", "dev-"],
+        "flatpak" => &["flatpak-"],
+        "flatpak-data" => &["flatpak-", "browser-caches"],
+        "containers" => &["container-", "docker-"],
+        "caches" => &["user-caches", "dev-", "browser-caches"],
         "home" => &["dev-"],
         "homebrew" => &["dev-homebrew"],
         "games" => &["steam-"],
         "trash" => &["empty-trash"],
-        "logs" => &["journal-"],
+        "logs" => &["journal-", "crash-dumps"],
+        "vms" => &["vm-"],
         "os" => &["os-"],
         "snapshots" => &["snapshots"],
         _ => &[],
@@ -863,6 +882,241 @@ fn print_dev_caches(r: &Report) {
          They're re-downloaded or rebuilt when needed. \"Frees\" leaves out files your \
          projects share with the cache.",
     );
+    println!();
+}
+
+fn print_docker(r: &Report) {
+    let Some(stores) = &r.docker else { return };
+    for s in stores {
+        let partial = if s.complete {
+            ""
+        } else {
+            "  (some sizes need --root)"
+        };
+        println!(
+            "  {}'s Docker: {}{partial}",
+            s.owner,
+            if s.bytes == 0 && !s.complete {
+                "size needs --root".to_string()
+            } else {
+                human(s.bytes)
+            }
+        );
+        println!("    Data folder: {}", s.path.display());
+        if let Some(cd) = &s.containerd {
+            println!("    Images are kept by containerd in {}", cd.display());
+        }
+        if s.source == DockerSource::FolderOnly {
+            println!(
+                "    Only the total is known: to see images and containers, {}.",
+                if s.owner == "root" && !r.privileged {
+                    "add --root"
+                } else {
+                    "start Docker"
+                }
+            );
+            println!();
+            continue;
+        }
+        if !s.containers.is_empty() {
+            println!("    {:<38} {:>10}  image", "Container", "size");
+            for x in &s.containers {
+                println!(
+                    "    {:<38} {:>10}  {}",
+                    short(&x.name, 38),
+                    if x.complete {
+                        human(x.bytes)
+                    } else {
+                        format!("≥ {}", human(x.bytes))
+                    },
+                    x.image.as_deref().unwrap_or("?")
+                );
+            }
+            println!();
+        }
+        if !s.images.is_empty() {
+            println!(
+                "    {:<44} {:>10} {:>10}  used by",
+                "Images (templates containers start from)", "size", "frees"
+            );
+            for i in &s.images {
+                let used = if i.used_by.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    i.used_by.join(", ")
+                };
+                println!(
+                    "    {:<44} {:>10} {:>10}  {used}",
+                    short(&i.display_name(), 44),
+                    human(i.bytes),
+                    human(i.unique_bytes)
+                );
+            }
+            println!();
+        }
+        if !s.volumes.is_empty() {
+            println!(
+                "    {:<44} {:>10}  used by",
+                "Volumes (data containers keep)", "size"
+            );
+            for v in &s.volumes {
+                let used = if v.used_by.is_empty() {
+                    "no container".to_string()
+                } else {
+                    v.used_by.join(", ")
+                };
+                println!(
+                    "    {:<44} {:>10}  {used}",
+                    short(&v.name, 44),
+                    human(v.bytes)
+                );
+            }
+            println!();
+        }
+        if s.build_cache_bytes > 0 {
+            println!(
+                "    Build cache (leftovers from building images): {}",
+                human(s.build_cache_bytes)
+            );
+            println!();
+        }
+    }
+    if stores.iter().any(|s| !s.volumes.is_empty()) {
+        println!(
+            "  Volumes hold data your containers saved, so Gigamap never suggests deleting them."
+        );
+        println!();
+    }
+}
+
+fn print_vms(r: &Report) {
+    let Some(v) = &r.vms else { return };
+    if v.vms.is_empty() && v.images.is_empty() {
+        println!("  No virtual machines found.");
+        println!();
+    }
+    if !v.vms.is_empty() {
+        println!("  Virtual machines");
+        for vm in &v.vms {
+            let whose = if vm.owner == "root" {
+                "for everyone".to_string()
+            } else {
+                vm.owner.clone()
+            };
+            println!("    {} ({}, {whose})", vm.name, vm.tool.name());
+            println!("      settings: {}", vm.config.display());
+            for d in &vm.disks {
+                let found = v.images.iter().find(|i| &i.path == d);
+                match found {
+                    Some(i) => println!("      {:>10}  {}", human(i.bytes), d.display()),
+                    None => println!("      {:>10}  {}", "missing", d.display()),
+                }
+            }
+        }
+        println!();
+    }
+    if !v.images.is_empty() {
+        println!(
+            "  {:<50} {:>10} {:>10} {:>10}  used by",
+            "Disk images", "on disk", "file size", "VM sees"
+        );
+        for i in &v.images {
+            let used = if !i.used_by.is_empty() {
+                i.used_by.join(", ")
+            } else if i.usage_unknown {
+                "unknown (needs --root)".into()
+            } else {
+                "no VM".into()
+            };
+            println!(
+                "  {:<50} {:>10} {:>10} {:>10}  {used}",
+                short_left(&i.path.display().to_string(), 50),
+                human(i.bytes),
+                human(i.apparent_bytes),
+                i.virtual_bytes.map_or("?".into(), human),
+            );
+            if let Some(b) = &i.backing_file {
+                println!("      stores only changes on top of {}", b.display());
+            }
+        }
+        println!();
+        note(
+            "\"On disk\" is the space an image really takes. Images grow as the VM writes \
+             to them, so the file can claim more (\"file size\") than it uses, up to the \
+             size of the disk the VM sees.",
+        );
+        if v.images.iter().any(|i| !i.in_vm_folder) {
+            note(
+                "Images outside the folders VM apps keep them in count toward the category \
+                 of their folder above (e.g. \"Your files\"), not this one.",
+            );
+        }
+        if v.images.iter().any(|i| i.unused() && !i.in_vm_folder) {
+            note(
+                "Images in your own folders (like Downloads) that no VM uses are only listed, \
+                 never offered for cleanup.",
+            );
+        }
+        println!();
+    }
+    if !v.complete {
+        println!("  Some VM settings set up for everyone need --root to read.");
+        println!();
+    }
+}
+
+fn print_crash_dumps(r: &Report) {
+    let Some(c) = &r.crash_dumps else { return };
+    if c.dumps.is_empty() {
+        return;
+    }
+    println!(
+        "  Crash dumps (copies of a crashed program's memory): {}",
+        human(c.bytes())
+    );
+    println!(
+        "    {:<16} {:<28} {:<12} {:>10}",
+        "when", "program", "user", "size"
+    );
+    for d in c.dumps.iter().take(15) {
+        println!(
+            "    {:<12} {:<28} {:<12} {:>10}",
+            date(d.time as i64),
+            short(&d.program, 28),
+            short(&d.user, 12),
+            human(d.bytes)
+        );
+    }
+    if c.dumps.len() > 15 {
+        println!(
+            "    … and {} more (see `coredumpctl list`)",
+            c.dumps.len() - 15
+        );
+    }
+    println!();
+}
+
+fn print_app_caches(r: &Report, in_user_cache: bool) {
+    let Some(c) = &r.app_caches else { return };
+    let list: Vec<_> = c
+        .caches
+        .iter()
+        .filter(|x| x.in_user_cache == in_user_cache && x.bytes >= 1 << 20)
+        .collect();
+    if list.is_empty() {
+        return;
+    }
+    println!("  Caches by name");
+    for x in &list {
+        println!(
+            "    {:>10}  {} ({}){}",
+            human(x.bytes),
+            x.name,
+            x.user,
+            if x.running { ", open now" } else { "" }
+        );
+        println!("                {}", x.path.display());
+    }
     println!();
 }
 
