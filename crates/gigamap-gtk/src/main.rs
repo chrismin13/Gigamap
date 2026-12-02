@@ -4,6 +4,7 @@
 //! worker mode, on the host: unprivileged by default, or as administrator
 //! through pkexec for exact sizes.
 
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -17,6 +18,8 @@ use gigamap_core::sandbox::UnsafeToElevate;
 use gigamap_core::suggest::Risk;
 use gigamap_core::worker::{Launcher, Worker};
 use gtk::{gio, glib};
+
+mod alerts;
 
 const APP_ID: &str = "com.chrismin13.Gigamap";
 
@@ -75,6 +78,7 @@ fn main() -> glib::ExitCode {
         }
         _ => None,
     };
+    let background = args.get(1).is_some_and(|a| a == "--background");
     let mut flags = gio::ApplicationFlags::default();
     if screenshot.is_some() {
         flags |= gio::ApplicationFlags::NON_UNIQUE;
@@ -83,7 +87,23 @@ fn main() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(flags)
         .build();
-    app.connect_activate(move |app| build(app, screenshot.clone()));
+    let open = gio::SimpleAction::new("open", None);
+    let app_open = app.clone();
+    open.connect_activate(move |_, _| build(&app_open, None));
+    app.add_action(&open);
+    if background {
+        app.connect_startup(|app| match cli_path() {
+            Ok(cli) => alerts::start_background(app, cli),
+            Err(e) => eprintln!("gigamap: background alerts unavailable: {e:#}"),
+        });
+    }
+    let skip_first = Cell::new(background);
+    app.connect_activate(move |app| {
+        if skip_first.replace(false) {
+            return;
+        }
+        build(app, screenshot.clone());
+    });
     app.run_with_args(&args[..1])
 }
 
@@ -129,6 +149,9 @@ fn build(app: &adw::Application, screenshot: Option<Screenshot>) {
     ui.window.add_action(&unlock);
 
     ui.window.present();
+    if ui.screenshot.is_none() {
+        alerts::maybe_request_background_once();
+    }
     scan(&ui, Launcher::Direct);
     if ui.shot_page() == Some("scanning") {
         capture_later(&ui);

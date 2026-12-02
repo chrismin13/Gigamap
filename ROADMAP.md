@@ -86,9 +86,9 @@ Pages
 
 Alerts
 - [x] Confirm the desktops' own thresholds (GNOME housekeeping: ~5% free unless >2 GB free, again at 1%; KDE free-space notifier: ~5 GiB) and pick defaults that fire earlier, e.g. 10% or 15 GiB free.
-- [ ] `gigamap check --notify`: fast (no scan), every 30 min; at most one alert per kind per day; each says what to free and opens the app. Flatpak: background portal (ask once to run at login, then a small idle process) and notification portal. CLI/RPM installs: systemd user timer and D-Bus notifications.
-- [ ] Alerts the desktops don't give: "could report full" risk, `/boot` nearly full (breaks updates), sudden growth (e.g. +10 GB in a day).
-- [ ] Settings page: on/off per alert, thresholds. ✔ Simulated with a nearly full fixture image.
+- [x] `gigamap check --notify`: fast (no scan), every 30 min; at most one alert per kind per day; each says what to free and opens the app. Flatpak: background portal (ask once to run at login, then a small idle process) and notification portal. CLI/RPM installs: systemd user timer and D-Bus notifications.
+- [x] Alerts the desktops don't give: "could report full" risk, `/boot` nearly full (breaks updates), sudden growth (e.g. +10 GB in a day).
+- [ ] Settings page: on/off per alert, thresholds. ✔ Simulated with a nearly full fixture image. (Done: `~/.config/gigamap/alerts.json`, `gigamap alerts set`, and nearly-full fixture check in `tests/btrfs-fixture.sh`. Left: GTK Settings page UI.)
 
 ## M4 Release
 - [x] App icon, desktop file, AppStream metainfo with screenshots. (`data/icons/`, `data/com.chrismin13.Gigamap.desktop`, `data/com.chrismin13.Gigamap.metainfo.xml`, `data/screenshots/overview{,-dark}.png`; validated with `desktop-file-validate` and `appstreamcli validate --no-net` and installed in the Flatpak.)

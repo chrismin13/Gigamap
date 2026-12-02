@@ -437,20 +437,17 @@ fn breakdown(fs: &BtrfsFs, scan: ScanResult, sampled: Option<&SampleResult>) -> 
     }
 }
 
-fn findings(
-    fs: &BtrfsFs,
-    breakdown: Option<&Breakdown>,
-    sampled: Option<&SampleResult>,
-    privileged: bool,
-) -> Vec<Finding> {
-    let mut out = Vec::new();
+/// The btrfs space-allocation finding: a warning when the disk could report
+/// "full" with free space left, a note when all space is set aside for file
+/// contents. Background alerts use the warning too.
+pub fn allocation_finding(fs: &BtrfsFs) -> Option<Finding> {
     let unalloc = fs.unallocated();
     let meta_fill = fs.metadata.fill();
     let slack = fs.data.total.saturating_sub(fs.data.used);
 
     if unalloc < GIB {
         if meta_fill > 0.75 {
-            out.push(Finding {
+            Some(Finding {
                 severity: Severity::Warning,
                 title: "Your disk could report \"full\" while it still has free space".into(),
                 detail: format!(
@@ -464,9 +461,9 @@ fn findings(
                     meta_fill * 100.0,
                     human(slack)
                 ),
-            });
+            })
         } else {
-            out.push(Finding {
+            Some(Finding {
                 severity: Severity::Info,
                 title: "All free space is set aside for file contents".into(),
                 detail: format!(
@@ -476,9 +473,20 @@ fn findings(
                      warn you if those records start filling up.",
                     human(slack)
                 ),
-            });
+            })
         }
+    } else {
+        None
     }
+}
+
+fn findings(
+    fs: &BtrfsFs,
+    breakdown: Option<&Breakdown>,
+    sampled: Option<&SampleResult>,
+    privileged: bool,
+) -> Vec<Finding> {
+    let mut out: Vec<Finding> = allocation_finding(fs).into_iter().collect();
 
     if let Some(s) = sampled {
         let hidden: Vec<_> = s

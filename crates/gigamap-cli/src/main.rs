@@ -16,6 +16,7 @@ use gigamap_core::snapshots::{self, Snapshot};
 use gigamap_core::suggest::{Risk, Suggestion};
 use gigamap_core::worker::{self, Launcher, Worker};
 
+mod alerts;
 mod files;
 mod json;
 
@@ -82,6 +83,10 @@ enum Command {
     },
     /// List the biggest and oldest single files (default: your home folder)
     Files(files::FilesArgs),
+    /// Quick disk-space check (for background alerts, no folder scan)
+    Check(alerts::CheckArgs),
+    /// Configure background alerts and their 30-minute timer
+    Alerts(alerts::AlertsArgs),
 }
 
 fn main() -> Result<()> {
@@ -108,6 +113,8 @@ fn main() -> Result<()> {
             json,
         } => clean(kind, items, apply, yes, json, how)?,
         Command::Files(args) => files::run(args, how.elevate)?,
+        Command::Check(args) => alerts::run_check(args)?,
+        Command::Alerts(args) => alerts::run_alerts(args)?,
         Command::Worker => {
             worker::serve(std::io::stdin().lock(), std::io::stdout())?;
         }

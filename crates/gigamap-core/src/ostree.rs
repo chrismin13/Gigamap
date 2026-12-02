@@ -648,12 +648,22 @@ pub fn boot_finding(
     deps: Option<&[Deployment]>,
     storage: Option<&OsStorage>,
 ) -> Option<Finding> {
+    boot_finding_above(vol, deps, storage, 80.0)
+}
+
+/// Like [`boot_finding`], with a custom fill percentage threshold (0–100).
+pub fn boot_finding_above(
+    vol: &Volume,
+    deps: Option<&[Deployment]>,
+    storage: Option<&OsStorage>,
+    percent: f64,
+) -> Option<Finding> {
     if vol.mount_point != Path::new("/boot") {
         return None;
     }
     let usable = vol.used + vol.available;
     let fill = vol.used as f64 / usable.max(1) as f64;
-    if fill <= 0.8 {
+    if fill * 100.0 <= percent {
         return None;
     }
     let mut detail = format!(

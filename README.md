@@ -17,13 +17,15 @@ gigamap clean             # what can be freed
 gigamap clean <kind>      # preview; add --apply to do it (asks first)
 gigamap clean snapshots <ID>… --apply   # delete chosen snapshots (IDs from the preview)
 gigamap files [folder]    # biggest and oldest single files (--unused, -n, --min-size)
+gigamap check [--notify]  # quick disk-space check (no scan); --notify sends desktop alerts
+gigamap alerts [enable|disable|set]  # configure alerts and their 30-minute user timer
 ```
 
 `--root` and root cleanups only ask for your password if `gigamap` is installed where only root can change it (e.g. `sudo install -m 755 target/release/gigamap /usr/local/bin/`). A copy you own is refused: any program could swap it and gain root. `sudo gigamap …` always works.
 
 ### JSON output
 
-Every command accepts `--json` (`report`, `inspect`, `clean`, `files`):
+Every command accepts `--json` (`report`, `inspect`, `clean`, `files`, `check`, `alerts`):
 
 ```sh
 gigamap report --json | jq '{version, used: .filesystems[0].used, free: .filesystems[0].free_estimate}'

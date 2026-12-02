@@ -219,6 +219,41 @@ EOF
     else
         echo "skip snapper not installed; its delete path is covered by unit tests"
     fi
+
+    # Alerts: fill the fixture image until free space enters the low-space band
+    # (between 1 GiB where desktops warn and half the 3 GiB disk), check that
+    # low-space and growth fire once, stay quiet on repeat, and go quiet below 1 GiB.
+    local astate=$dir/alerts-state.json acfg=$dir/alerts-config.json
+    "$bin" check --path "$dir/home" --record --json --state "$astate" --config "$acfg" >"$dir/check0.json"
+    local fill_mb
+    fill_mb=$(python3 -I -c 'import os, sys; st=os.statvfs(sys.argv[1]); free=st.f_bavail*st.f_frsize; print(max(0, (free - (1280<<20)) >> 20))' "$dir/home")
+    if (( fill_mb > 0 )); then
+        dd if=/dev/zero of="$dir/home/fill.bin" bs=1M count="$fill_mb" status=none
+        sync
+    fi
+    "$bin" check --path "$dir/home" --record --json --state "$astate" --config "$acfg" --growth-gib 0.5 >"$dir/check1.json"
+    "$bin" check --path "$dir/home" --record --json --state "$astate" --config "$acfg" --growth-gib 0.5 >"$dir/check2.json"
+    dd if=/dev/zero of="$dir/home/fill2.bin" bs=1M count=512 status=none
+    sync
+    "$bin" check --path "$dir/home" --json --state "$dir/alerts-state-fresh.json" --config "$acfg" >"$dir/check3.json"
+    rm -f "$dir/home/fill.bin" "$dir/home/fill2.bin"
+    python3 -I - "$dir/check0.json" "$dir/check1.json" "$dir/check2.json" "$dir/check3.json" <<'EOF' || failed=1
+import json, sys
+c0, c1, c2, c3 = [json.load(open(p)) for p in sys.argv[1:]]
+def by_kind(c, k): return [a for a in c["alerts"] if a["kind"] == k]
+assert not by_kind(c0, "low-space"), f"unexpected early alert: {c0}"
+ls1 = by_kind(c1, "low-space")
+gr1 = by_kind(c1, "growth")
+assert ls1 and ls1[0]["due"], f"low-space should be due: {c1}"
+assert gr1 and gr1[0]["due"], f"growth should be due: {c1}"
+ls2 = by_kind(c2, "low-space")
+gr2 = by_kind(c2, "growth")
+assert ls2 and not ls2[0]["due"], f"low-space should be quiet on repeat: {c2}"
+assert gr2 and not gr2[0]["due"], f"growth should be quiet on repeat: {c2}"
+ls3 = by_kind(c3, "low-space")
+assert ls3 and not ls3[0]["due"] and "desktop" in (ls3[0]["quiet_because"] or ""), f"should stay quiet below 1 GiB: {c3}"
+print("ok   alerts: low-space, growth, once-a-day, and quiet below 1 GiB on nearly-full fixture")
+EOF
     return "$failed"
 }
 
