@@ -27,6 +27,11 @@
       <li>Measures exact on-disk sizes on btrfs — accounting for compression, shared copies, and hidden snapshots — when unlocked with administrator access.</li>
       <li>Shows what can be freed safely, previews every change first, and moves personal data to the Trash instead of deleting it outright.</li>
     </ul>
+    <p>
+      Privacy: Gigamap works completely offline. It collects no telemetry or
+      analytics, makes no network connections, and nothing about your files or
+      computer ever leaves your machine.
+    </p>
   </description>
 
   <launchable type="desktop-id">com.chrismin13.Gigamap.desktop</launchable>

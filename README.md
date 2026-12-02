@@ -39,6 +39,10 @@ scripts/flatpak.sh                 # build the Flatpak bundle (needs org.flatpak
 - Root work happens in `gigamap worker`, started with `pkexec` and spoken to over stdin/stdout. It only accepts a fixed set of typed requests and exits when the app closes.
 - Cleanups are typed actions that are re-checked right before running. Your own files are changed as you, never as root. Personal data goes to the Trash instead of being deleted.
 
+## Privacy
+
+Gigamap runs completely offline on your computer. It collects no telemetry or analytics, makes no network connections, and nothing about your files or disk ever leaves your machine.
+
 ## License
 
 GPL-3.0-or-later
