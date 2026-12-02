@@ -12,7 +12,7 @@
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
@@ -25,6 +25,7 @@ use crate::files::{self, FilesOptions, FilesResult};
 use crate::host::Host;
 use crate::report::{self, Report, ReportOptions};
 use crate::sample::SampleOptions;
+use crate::sandbox;
 
 /// Bump when requests or responses change incompatibly.
 pub const PROTOCOL: u32 = 4;
@@ -225,15 +226,21 @@ pub struct Worker {
 
 impl Worker {
     /// Start `program worker` and wait for it to be ready. `program` is the
-    /// `gigamap` binary and must be an absolute path for pkexec.
+    /// `gigamap` binary as an absolute path. It runs on the host, also when
+    /// the app is in a Flatpak sandbox.
+    ///
+    /// With [`Launcher::Pkexec`] this refuses (with
+    /// [`sandbox::UnsafeToElevate`]) if a normal user could change the binary.
     pub fn spawn(program: &Path, launcher: Launcher) -> Result<Self> {
+        let program = sandbox::host_path(program)?;
         let mut cmd = match launcher {
             Launcher::Pkexec => {
-                let mut c = Command::new("pkexec");
+                let program = sandbox::check_safe_to_elevate(&program)?;
+                let mut c = sandbox::host_command("pkexec");
                 c.arg(program);
                 c
             }
-            Launcher::Direct => Command::new(program),
+            Launcher::Direct => sandbox::host_command(&program),
         };
         let mut child = cmd
             .arg("worker")

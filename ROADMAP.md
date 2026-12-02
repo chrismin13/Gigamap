@@ -68,10 +68,10 @@ Reach
 
 ## M3 GTK app (GTK4 + libadwaita)
 Build and ship pipeline first
-- [ ] Dev environment: GTK4/libadwaita in the toolbox (`podman exec` as the user) or `flatpak-builder` with GNOME SDK 50. Crate `gigamap-gtk` opens a window. ✔ Builds and runs.
-- [ ] Flatpak manifest (GNOME runtime + Rust SDK extension), bundling the static CLI. Inside the sandbox, analysis runs on the host via `flatpak-spawn --host`, the worker via `flatpak-spawn --host pkexec`. The worker launcher refuses to elevate a binary a normal user can write to (a per-user install would let any program swap it and gain root); the app steers to a system-wide install. ✔ Installed bundle shows the same report as the CLI; a user-writable copy is refused.
+- [x] Dev environment: GTK4/libadwaita in the toolbox (`podman exec` as the user) or `flatpak-builder` with GNOME SDK 50. Crate `gigamap-gtk` opens a window. ✔ Builds and runs. (`scripts/gtk.sh`, GNOME SDK 50; `scripts/check.sh` lints it when the SDK is installed.)
+- [ ] Flatpak manifest (GNOME runtime + Rust SDK extension), bundling the static CLI. Inside the sandbox, analysis runs on the host via `flatpak-spawn --host`, the worker via `flatpak-spawn --host pkexec`. The worker launcher refuses to elevate a binary a normal user can write to (a per-user install would let any program swap it and gain root); the app steers to a system-wide install. ✔ Installed bundle shows the same report as the CLI; a user-writable copy is refused. (Done: `sandbox.rs` host launch and refusal, checked from the SDK sandbox. Left: the manifest and bundle.)
 - [ ] CI builds the Flatpak bundle on every push (downloadable artifact) and attaches it to the GitHub Release on tags. ✔ Green run; bundle installs.
-- [ ] Screenshot harness so agents can see the UI: app in a headless compositor (e.g. weston in the toolbox), each page captured to PNG. ✔ `scripts/screenshot.sh <page>` produces an image.
+- [x] Screenshot harness so agents can see the UI: app in a headless compositor (e.g. weston in the toolbox), each page captured to PNG. ✔ `scripts/screenshot.sh <page>` produces an image. (GTK's Broadway backend in the GNOME SDK, offline; pages: scanning, overview, unlock.)
 
 Pages
 - [ ] Scanning runs in the background with live progress and can be cancelled; the window never freezes. Results stay while the app is open and refresh when you return to it; every new launch rescans.

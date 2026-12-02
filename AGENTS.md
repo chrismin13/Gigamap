@@ -15,3 +15,4 @@ What Gigamap is and how it's built: see README.md. What to build next: ROADMAP.m
 ## Dev
 - The shell runs as root: build as the user (`sudo -u chrismin13 bash -lc 'cd ~/Code/Gigamap && cargo …'`) and `chown -R chrismin13:chrismin13 .` after writing files.
 - Check exact measurement: `sudo tests/btrfs-fixture.sh check <scratch dir>`.
+- GTK app: `scripts/gtk.sh` (build/check/run in the GNOME SDK). To see a page, `scripts/screenshot.sh <page>` and read the PNG it prints; a new page needs a `--screenshot` name in `gigamap-gtk`.

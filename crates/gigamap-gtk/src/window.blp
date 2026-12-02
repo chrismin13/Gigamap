@@ -1,0 +1,83 @@
+using Gtk 4.0;
+using Adw 1;
+
+Adw.ApplicationWindow window {
+  title: _("Gigamap");
+  default-width: 960;
+  default-height: 760;
+
+  content: Adw.ToastOverlay toasts {
+    child: Adw.ToolbarView {
+      [top]
+      Adw.HeaderBar {
+        [end]
+        Button unlock {
+          label: _("Unlock Exact Sizes");
+          tooltip-text: _("Asks for your password, then shows everything with exact sizes");
+          action-name: "win.unlock";
+
+          styles [
+            "suggested-action",
+          ]
+        }
+      }
+
+      content: Stack stack {
+        transition-type: crossfade;
+
+        StackPage {
+          name: "scanning";
+
+          child: Adw.StatusPage scanning {
+            title: _("Looking at Your Disk…");
+
+            child: Adw.Spinner {
+              width-request: 48;
+              height-request: 48;
+            };
+          };
+        }
+
+        StackPage {
+          name: "error";
+
+          child: Adw.StatusPage error {
+            icon-name: "dialog-error-symbolic";
+            title: _("Couldn't Look at Your Disk");
+
+            child: Button {
+              label: _("Try Again");
+              action-name: "win.refresh";
+              halign: center;
+
+              styles [
+                "pill",
+              ]
+            };
+          };
+        }
+
+        StackPage {
+          name: "overview";
+
+          child: ScrolledWindow scroller {
+            hscrollbar-policy: never;
+
+            child: Adw.Clamp {
+              maximum-size: 860;
+
+              child: Box overview {
+                orientation: vertical;
+                spacing: 24;
+                margin-top: 24;
+                margin-bottom: 24;
+                margin-start: 12;
+                margin-end: 12;
+              };
+            };
+          };
+        }
+      };
+    };
+  };
+}

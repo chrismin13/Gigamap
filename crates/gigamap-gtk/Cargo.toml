@@ -1,0 +1,13 @@
+[package]
+name = "gigamap-gtk"
+description = "GTK app for Gigamap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version = "1.92"
+
+[dependencies]
+gigamap-core.workspace = true
+anyhow.workspace = true
+adw = { package = "libadwaita", version = "0.9", features = ["v1_9"] }
+gtk = { package = "gtk4", version = "0.11", features = ["gnome_50"] }

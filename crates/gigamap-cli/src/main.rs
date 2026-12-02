@@ -11,6 +11,7 @@ use gigamap_core::docker::Source as DockerSource;
 use gigamap_core::host::Host;
 use gigamap_core::report::{self, Finding, FsReport, Report, ReportOptions, Severity, human};
 use gigamap_core::sample::SampleOptions;
+use gigamap_core::sandbox;
 use gigamap_core::snapshots::{self, Snapshot};
 use gigamap_core::suggest::{Risk, Suggestion};
 use gigamap_core::worker::{self, Launcher, Worker};
@@ -77,6 +78,15 @@ enum Command {
 }
 
 fn main() -> Result<()> {
+    if sandbox::in_flatpak() {
+        // The sandbox can't see the disks: run this same command on the host.
+        let exe = sandbox::host_path(&std::env::current_exe()?)?;
+        let status = sandbox::host_command(exe)
+            .args(std::env::args_os().skip(1))
+            .status()
+            .context("running gigamap on the host")?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
     let cli = Cli::parse();
     let how = How {
         sample_secs: (!cli.no_sample && cli.sample_secs > 0.0).then_some(cli.sample_secs),

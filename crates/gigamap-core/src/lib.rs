@@ -25,6 +25,7 @@ pub mod ostree_repo;
 pub mod remove;
 pub mod report;
 pub mod sample;
+pub mod sandbox;
 pub mod scan;
 pub mod snapshots;
 pub mod steam;

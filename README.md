@@ -19,9 +19,21 @@ gigamap clean snapshots <ID>… --apply   # delete chosen snapshots (IDs from th
 gigamap files [folder]    # biggest and oldest single files (--unused, -n, --min-size)
 ```
 
+`--root` and root cleanups only ask for your password if `gigamap` is installed where only root can change it (e.g. `sudo install -m 755 target/release/gigamap /usr/local/bin/`). A copy you own is refused: any program could swap it and gain root. `sudo gigamap …` always works.
+
+## Development
+
+`scripts/check.sh` runs the fast checks. The GTK app (`gigamap-gtk`) builds inside the GNOME SDK, so only Flatpak is needed:
+
+```sh
+flatpak install flathub org.gnome.Sdk//50 org.freedesktop.Sdk.Extension.rust-stable//25.08
+scripts/gtk.sh run                 # build and open the app
+scripts/screenshot.sh overview     # capture a page to target/screenshots/ (no screen needed)
+```
+
 ## How it works
 
-- `gigamap-core`: all the logic, no GUI and no C libraries. `gigamap-cli`: the `gigamap` command.
+- `gigamap-core`: all the logic, no GUI and no C libraries. `gigamap-cli`: the `gigamap` command. `gigamap-gtk`: the app (gtk4-rs, Blueprint layouts); it runs `gigamap worker` on the host, also from inside a Flatpak (`flatpak-spawn --host`).
 - Exact sizes (root only) come from sampling random disk locations and asking btrfs which files use them, like btdu. This covers compression, shared copies and hidden snapshots.
 - Root work happens in `gigamap worker`, started with `pkexec` and spoken to over stdin/stdout. It only accepts a fixed set of typed requests and exits when the app closes.
 - Cleanups are typed actions that are re-checked right before running. Your own files are changed as you, never as root. Personal data goes to the Trash instead of being deleted.
