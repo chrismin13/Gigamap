@@ -949,13 +949,15 @@ fn pick_items(report: &Report, actions: &[Action], picks: &[String]) -> Result<V
     if picks.iter().any(|p| p == "all") {
         return Ok(actions.to_vec());
     }
-    let ids = picks
+    let mut ids = picks
         .iter()
         .map(|p| {
             p.parse::<u64>()
                 .with_context(|| format!("'{p}' is not a snapshot ID"))
         })
         .collect::<Result<Vec<u64>>>()?;
+    ids.sort_unstable();
+    ids.dedup();
     let mut hits = vec![0; ids.len()];
     let mut out = Vec::new();
     for a in actions {
@@ -1108,6 +1110,17 @@ fn clean(kind: Option<String>, picks: Vec<String>, apply: bool, yes: bool, how: 
     let mut sugg = sugg.clone();
     if !picks.is_empty() {
         sugg.actions = pick_items(&report, &sugg.actions, &picks)?;
+        if !picks.iter().any(|p| p == "all") {
+            let n: usize = sugg
+                .actions
+                .iter()
+                .map(|a| match a {
+                    Action::DeleteSnapshots { snapshots, .. } => snapshots.len(),
+                    _ => 0,
+                })
+                .sum();
+            sugg.title = format!("{n} of {}", sugg.title);
+        }
     } else if apply && kind == "snapshots" {
         anyhow::bail!(
             "choose which snapshots to delete by ID: `gigamap clean snapshots <ID>… --apply` \
