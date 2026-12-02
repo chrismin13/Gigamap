@@ -13,6 +13,7 @@ What Gigamap is and how it's built: see README.md. What to build next: ROADMAP.m
 - Before every push run `scripts/check.sh` (fmt, clippy, unit tests; seconds). Slow tests are `#[ignore]` and run in CI only. A red CI run gets fixed before anything else.
 
 ## Dev
-- The shell runs as root: build as the user (`sudo -u chrismin13 bash -lc 'cd ~/Code/Gigamap && cargo …'`) and `chown -R chrismin13:chrismin13 .` after writing files.
+- The shell runs as the user; `sudo` needs the owner's password, so root-only checks run in CI (fixture job).
+- Agent worktrees: build with `CARGO_TARGET_DIR=~/.cache/gigamap/agent-target` (shared; each worktree's own `target/` is ~4 GiB and filled the disk once). Delete leftover `target/` dirs when done.
 - Check exact measurement: `sudo tests/btrfs-fixture.sh check <scratch dir>`.
 - GTK app: `scripts/gtk.sh` (build/check/run in the GNOME SDK). To see a page, `scripts/screenshot.sh <page>` and read the PNG it prints; a new page needs a `--screenshot` name in `gigamap-gtk`.
