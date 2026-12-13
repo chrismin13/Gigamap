@@ -30,8 +30,18 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-50
-      options: --privileged
+      # The host's preinstalled SDKs are mounted only to delete them: the
+      # build needs the disk space.
+      options: >-
+        --privileged
+        -v /usr/share/dotnet:/host-rm/dotnet
+        -v /usr/local/lib/android:/host-rm/android
+        -v /opt/hostedtoolcache:/host-rm/toolcache
     steps:
+      - name: Free disk space
+        run: |
+          rm -rf /host-rm/dotnet/* /host-rm/android/* /host-rm/toolcache/*
+          df -h / "$GITHUB_WORKSPACE"
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
