@@ -36,7 +36,7 @@ use crate::sandbox;
 use crate::trash::{self, Trashed};
 
 /// Bump when requests or responses change incompatibly.
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -62,6 +62,9 @@ pub enum Request {
     Trash { path: PathBuf },
     /// Put back what `Trash` moved. Only as the user.
     Restore { item: Trashed },
+    /// Delete one file or folder the user picked for good (see
+    /// [`trash::delete_item`]). Only as the user.
+    Delete { path: PathBuf },
     /// Stop what's running: for a report, file search or folder listing, the
     /// worker exits at once; for a running balance, it cancels safely after
     /// the current chunk and replies with `Applied`. Ignored otherwise.
@@ -100,6 +103,7 @@ pub enum Response {
         item: Trashed,
     },
     Restored,
+    Deleted,
     /// Sent while a balance runs, before its `Applied` reply.
     Balance {
         progress: balance::Progress,
@@ -195,7 +199,10 @@ pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> Result<()
                     balance_cancel.store(false, Ordering::Release);
                     BALANCING
                 }
-                Request::Apply { .. } | Request::Trash { .. } | Request::Restore { .. } => CHANGING,
+                Request::Apply { .. }
+                | Request::Trash { .. }
+                | Request::Restore { .. }
+                | Request::Delete { .. } => CHANGING,
                 _ => CANCELLABLE,
             };
             state.store(next_state, Ordering::Release);
@@ -326,15 +333,21 @@ fn handle(
                 }
             }
         }
-        Request::Trash { .. } | Request::Restore { .. } if as_root => error(anyhow::anyhow!(
-            "the worker only applies system-wide actions; run this one as the user"
-        )),
+        Request::Trash { .. } | Request::Restore { .. } | Request::Delete { .. } if as_root => {
+            error(anyhow::anyhow!(
+                "the worker only applies system-wide actions; run this one as the user"
+            ))
+        }
         Request::Trash { path } => match trash::put_item(&Host::default(), &path) {
             Ok(item) => Response::Trashed { item },
             Err(e) => error(e),
         },
         Request::Restore { item } => match trash::restore(&Host::default(), &item) {
             Ok(()) => Response::Restored,
+            Err(e) => error(e),
+        },
+        Request::Delete { path } => match trash::delete_item(&Host::default(), &path) {
+            Ok(()) => Response::Deleted,
             Err(e) => error(e),
         },
         Request::Report { scan, sample_secs } => {
@@ -563,6 +576,19 @@ impl Worker {
         self.send(&Request::Restore { item: item.clone() })?;
         match self.recv()? {
             Response::Restored => Ok(()),
+            Response::Error { message } => bail!("{message}"),
+            other => bail!("unexpected reply from worker: {other:?}"),
+        }
+    }
+
+    /// Delete one file or folder for good, as the user (see
+    /// [`trash::delete_item`]).
+    pub fn delete(&mut self, path: &Path) -> Result<()> {
+        self.send(&Request::Delete {
+            path: path.to_path_buf(),
+        })?;
+        match self.recv()? {
+            Response::Deleted => Ok(()),
             Response::Error { message } => bail!("{message}"),
             other => bail!("unexpected reply from worker: {other:?}"),
         }

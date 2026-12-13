@@ -17,6 +17,7 @@
 //! - Must run as the owner of the files, like every action on a user's files.
 //! - [`put_item`] trashes one file or folder the user picked (refusing system
 //!   folders, mounts and what they can't change); [`restore`] puts it back.
+//!   [`delete_item`] deletes one for good, with the same refusals.
 
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::{self, DirBuilder};
@@ -32,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::host::Host;
 use crate::mounts::place;
-use crate::remove::open_dir_safely;
+use crate::remove::{self, open_dir_safely};
 use crate::users;
 
 /// A user's home trash (host path).
@@ -142,6 +143,26 @@ pub fn put_item(host: &Host, item: &Path) -> Result<Trashed> {
         }),
         None => bail!("{} no longer exists", item.display()),
     }
+}
+
+/// Delete one file or folder the user picked (host path) for good, as
+/// [`remove::remove_tree`] does: never across mounts, never through links.
+/// Same refusals as [`put_item`]; never as root.
+pub fn delete_item(host: &Host, item: &Path) -> Result<()> {
+    let uid = users::current_uid();
+    if uid == 0 {
+        bail!("not as administrator: files are deleted as their owner");
+    }
+    let user = users::users(host)
+        .into_iter()
+        .find(|u| u.uid == uid)
+        .context("can't find your home folder")?;
+    delete_for(host, &user.home, item)
+}
+
+fn delete_for(host: &Host, home: &Path, item: &Path) -> Result<()> {
+    let item = check_item(host, home, item)?;
+    remove::remove_tree(&host.path(&item)).with_context(|| format!("deleting {}", item.display()))
 }
 
 /// Why `item` mustn't be trashed from the app, if it mustn't. Returns it
@@ -629,6 +650,21 @@ mod tests {
         );
         assert!(!home.join(".local/share/Trash/files/old").exists());
         assert!(!home.join(".local/share/Trash/info/old.trashinfo").exists());
+
+        // Deleting for good: same refusals, and only the item goes.
+        use super::delete_for;
+        for p in [
+            "/var/home/tester",
+            "/home",
+            "/usr/share",
+            "/var/home/tester/.local/share/Trash",
+        ] {
+            assert!(delete_for(&host, home_rel, Path::new(p)).is_err(), "{p}");
+        }
+        assert!(home.join(".local/share/Trash").is_dir());
+        delete_for(&host, home_rel, Path::new("/home/tester/Videos/old")).unwrap();
+        assert!(!home.join("Videos/old").exists());
+        assert!(home.join("Videos").is_dir() && home.join("locked/f").is_file());
         fs::remove_dir_all(root).unwrap();
     }
 }

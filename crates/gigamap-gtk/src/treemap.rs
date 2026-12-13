@@ -172,11 +172,16 @@ fn worst_aspect(row: &[f64], sum: f64, side: f64) -> f64 {
     worst
 }
 
-/// Interactive treemap widget: hover highlights + tooltips, click triggers `on_activate(index)`.
+/// Called with the treemap, the tile's index and the pointer position.
+pub type OnMenu = Rc<dyn Fn(&gtk::DrawingArea, usize, f64, f64)>;
+
+/// Interactive treemap widget: hover highlights + tooltips, click triggers
+/// `on_activate(index)`; right-click or long-press `on_menu(widget, index, x, y)`.
 pub fn build_widget(
     items: Vec<Item>,
     total_bytes: u64,
     on_activate: Rc<dyn Fn(usize)>,
+    on_menu: OnMenu,
 ) -> gtk::DrawingArea {
     let da = gtk::DrawingArea::builder()
         .content_height(240)
@@ -337,6 +342,34 @@ pub fn build_widget(
             }
         });
         da.add_controller(click);
+    }
+
+    // Right-click or long-press for the item's menu
+    {
+        let menu_at = {
+            let tiles_cache = tiles_cache.clone();
+            move |w: Option<gtk::Widget>, x: f64, y: f64| {
+                let hit = hit_test(&tiles_cache.borrow().2, x, y).map(|t| t.item.index);
+                if let (Some(idx), Some(da)) = (hit, w.and_downcast::<gtk::DrawingArea>()) {
+                    on_menu(&da, idx, x, y);
+                }
+            }
+        };
+        let click = gtk::GestureClick::builder()
+            .button(gtk::gdk::BUTTON_SECONDARY)
+            .build();
+        let m = menu_at.clone();
+        click.connect_pressed(move |g, _, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            m(g.widget(), x, y);
+        });
+        da.add_controller(click);
+        let long = gtk::GestureLongPress::builder().touch_only(true).build();
+        long.connect_pressed(move |g, x, y| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            menu_at(g.widget(), x, y);
+        });
+        da.add_controller(long);
     }
 
     // Tooltip

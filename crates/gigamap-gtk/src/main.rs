@@ -79,6 +79,8 @@ pub struct App {
     was_inactive: Cell<bool>,
     /// A cleanup is running: don't rescan behind its back.
     cleaning: Rc<Cell<bool>>,
+    /// Files were moved to the trash or deleted since the last scan.
+    files_changed: Rc<Cell<bool>>,
     screenshot: Option<Screenshot>,
 }
 
@@ -178,6 +180,7 @@ fn build(gtk_app: &adw::Application, screenshot: Option<Screenshot>) {
         last_scan: RefCell::new(None),
         was_inactive: Cell::new(false),
         cleaning: Rc::new(Cell::new(false)),
+        files_changed: Rc::new(Cell::new(false)),
         screenshot,
     });
     app.window.set_application(Some(gtk_app));
@@ -194,6 +197,7 @@ fn build(gtk_app: &adw::Application, screenshot: Option<Screenshot>) {
 
     register_actions(gtk_app, &app);
     setup_focus_refresh(&app);
+    setup_changed_refresh(&app);
 
     app.window.present();
     if app.screenshot.is_none() {
@@ -291,6 +295,26 @@ fn register_actions(gtk_app: &adw::Application, app: &Rc<App>) {
     gtk_app.set_accels_for_action("win.shortcuts", &["<Primary>question"]);
 }
 
+/// Rescan when back on the overview after the Explorer changed files.
+fn setup_changed_refresh(app: &Rc<App>) {
+    let a = app.clone();
+    app.nav.connect_visible_page_notify(move |nav| {
+        if nav.navigation_stack().n_items() > 1
+            || !a.files_changed.get()
+            || a.active_scan.borrow().is_some()
+            || a.cleaning.get()
+        {
+            return;
+        }
+        let who = if a.elevated.get() {
+            Who::Root
+        } else {
+            Who::User
+        };
+        scan(&a, who);
+    });
+}
+
 /// Refresh results in place when the user returns to the window after being away.
 fn setup_focus_refresh(app: &Rc<App>) {
     let a = app.clone();
@@ -340,6 +364,7 @@ fn cancel_scan(app: &Rc<App>) {
 fn scan(app: &Rc<App>, who: Who) {
     // Stop any previous scan first.
     cancel_scan(app);
+    app.files_changed.set(false);
 
     let elevated = who == Who::Root;
     let scan_id = app.scan_gen.get().wrapping_add(1);
@@ -542,6 +567,7 @@ fn open_folder(app: &Rc<App>, path: PathBuf, on_ready: Option<Box<dyn FnOnce()>>
         toasts: app.toasts.clone(),
         root: app.root.clone(),
         elevated: app.elevated.get(),
+        files_changed: app.files_changed.clone(),
     };
     let page = explorer::build_page(path, ctx, on_ready);
     app.nav.push(&page);
@@ -635,6 +661,15 @@ fn show_shortcuts(parent: &adw::ApplicationWindow) {
         "<Primary>question",
     ));
     dialog.add(help_sec);
+
+    let files_sec = adw::ShortcutsSection::new(Some("Folders"));
+    files_sec.add(adw::ShortcutsItem::new("Move to Trash", "Delete"));
+    files_sec.add(adw::ShortcutsItem::new(
+        "Delete permanently",
+        "<Shift>Delete",
+    ));
+    files_sec.add(adw::ShortcutsItem::new("Item menu", "Menu <Shift>F10"));
+    dialog.add(files_sec);
 
     dialog.present(Some(parent));
 }
