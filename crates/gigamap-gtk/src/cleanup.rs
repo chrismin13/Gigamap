@@ -1131,6 +1131,13 @@ fn push_apply(mut plans: Vec<Plan>, ctx: Context, on_shown: Option<Box<dyn FnOnc
         }
 
         page.set_can_pop(true);
+        if !ctx.dry_run {
+            // The chooser and preview are out of date now: back goes to the
+            // Overview, like the button.
+            if let Some(overview) = ctx.nav.find_page("overview") {
+                ctx.nav.replace(&[overview, page.clone()]);
+            }
+        }
         page.set_title(if ctx.dry_run {
             "Dry Run Results"
         } else {

@@ -304,20 +304,22 @@ pub fn build_widget(
         let motion = gtk::EventControllerMotion::new();
         let tiles_cache = tiles_cache.clone();
         let hovered_m = hovered.clone();
-        let da_m = da.clone();
-        motion.connect_motion(move |_, x, y| {
+        motion.connect_motion(move |c, x, y| {
             let hit = hit_test(&tiles_cache.borrow().2, x, y).map(|t| t.item.index);
             if *hovered_m.borrow() != hit {
                 *hovered_m.borrow_mut() = hit;
-                da_m.queue_draw();
+                if let Some(w) = c.widget() {
+                    w.queue_draw();
+                }
             }
         });
         let hovered_l = hovered.clone();
-        let da_l = da.clone();
-        motion.connect_leave(move |_| {
+        motion.connect_leave(move |c| {
             if hovered_l.borrow().is_some() {
                 *hovered_l.borrow_mut() = None;
-                da_l.queue_draw();
+                if let Some(w) = c.widget() {
+                    w.queue_draw();
+                }
             }
         });
         da.add_controller(motion);

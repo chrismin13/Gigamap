@@ -539,6 +539,7 @@ fn open_category(app: &Rc<App>, id: &str) {
 fn open_folder(app: &Rc<App>, path: PathBuf, on_ready: Option<Box<dyn FnOnce()>>) {
     let ctx = explorer::Context {
         window: app.window.clone(),
+        nav: app.nav.clone(),
         toasts: app.toasts.clone(),
         root: app.root.clone(),
         elevated: app.elevated.get(),
@@ -628,6 +629,7 @@ fn show_shortcuts(parent: &adw::ApplicationWindow) {
 
     let help_sec = adw::ShortcutsSection::new(Some("Help & Navigation"));
     help_sec.add(adw::ShortcutsItem::new("Go back", "<Alt>Left Escape"));
+    help_sec.add(adw::ShortcutsItem::new("Parent folder", "<Alt>Up"));
     help_sec.add(adw::ShortcutsItem::new("Glossary", "F1"));
     help_sec.add(adw::ShortcutsItem::new(
         "Keyboard shortcuts",

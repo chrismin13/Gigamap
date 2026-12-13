@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
@@ -36,29 +37,44 @@ enum Mode {
 #[derive(Clone)]
 pub struct Context {
     pub window: adw::ApplicationWindow,
+    pub nav: adw::NavigationView,
     pub toasts: adw::ToastOverlay,
     pub root: RootSlot,
     pub elevated: bool,
 }
 
-struct State {
+/// One Explorer, shared by the page of each folder it shows. Each folder is
+/// its own page, so going back (button, swipe, Alt+Left) goes up a folder.
+struct Session {
     ctx: Context,
-    page: adw::NavigationPage,
-    up_btn: gtk::Button,
-    crumbs: gtk::Box,
-    live_bar: gtk::Revealer,
-    live_label: gtk::Label,
-    body: gtk::Box,
-    current_path: RefCell<PathBuf>,
+    id: u64,
     mode: Cell<Mode>,
     sort_by: Cell<SortBy>,
     descending: Cell<bool>,
+    on_ready: RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+/// One folder's page. Only the page's own handlers hold it strongly; handlers
+/// on its widgets hold it weakly, so a popped page is freed.
+struct State {
+    s: Rc<Session>,
+    path: PathBuf,
+    mode_folders: gtk::ToggleButton,
+    mode_files: gtk::ToggleButton,
+    live_bar: gtk::Revealer,
+    live_label: gtk::Label,
+    body: gtk::Box,
     listing: RefCell<Option<Listing>>,
     files_result: RefCell<Option<FilesResult>>,
     active_job: RefCell<Option<Arc<Job>>>,
+    /// The mode `active_job` is loading.
+    loading: Cell<Option<Mode>>,
     req_gen: Cell<u64>,
-    on_ready: RefCell<Option<Box<dyn FnOnce()>>>,
+    /// What `body` shows; `None` while loading.
+    shown: Cell<Option<(Mode, SortBy, bool)>>,
 }
+
+static SESSIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Build an interactive Folder Explorer `AdwNavigationPage` starting at `path`.
 /// `on_ready` (optional) fires once the initial listing finishes (used by screenshot mode).
@@ -67,11 +83,35 @@ pub fn build_page(
     ctx: Context,
     on_ready: Option<Box<dyn FnOnce()>>,
 ) -> adw::NavigationPage {
+    let s = Rc::new(Session {
+        ctx,
+        id: SESSIONS.fetch_add(1, Relaxed),
+        mode: Cell::new(Mode::Folders),
+        sort_by: Cell::new(SortBy::Size),
+        descending: Cell::new(true),
+        on_ready: RefCell::new(on_ready),
+    });
+    folder_page(&s, initial_path, true)
+}
+
+fn tag_prefix(s: &Session) -> String {
+    format!("explorer-{}:", s.id)
+}
+
+fn tag(s: &Session, path: &Path) -> String {
+    format!("{}{path:?}", tag_prefix(s))
+}
+
+/// The page for one folder. `first`: the Explorer's bottom page, where going
+/// back leaves the Explorer, so it also gets a Parent Folder button.
+fn folder_page(s: &Rc<Session>, path: PathBuf, first: bool) -> adw::NavigationPage {
     let header = adw::HeaderBar::new();
 
     let up_btn = gtk::Button::builder()
         .icon_name("go-up-symbolic")
-        .tooltip_text("Parent Folder")
+        .tooltip_text("Parent Folder (Alt+Up)")
+        .visible(first)
+        .sensitive(path.parent().is_some())
         .build();
     header.pack_start(&up_btn);
 
@@ -80,12 +120,13 @@ pub fn build_page(
     let mode_folders = gtk::ToggleButton::builder()
         .label("Folders")
         .tooltip_text("Folder sizes")
-        .active(true)
+        .active(s.mode.get() == Mode::Folders)
         .build();
     let mode_files = gtk::ToggleButton::builder()
         .label("Files")
         .tooltip_text("Biggest and oldest files")
         .group(&mode_folders)
+        .active(s.mode.get() == Mode::Files)
         .build();
     mode_box.append(&mode_folders);
     mode_box.append(&mode_files);
@@ -160,115 +201,164 @@ pub fn build_page(
     tv.set_content(Some(&scroller));
 
     let page = adw::NavigationPage::builder()
-        .title("Explore Folders")
-        .tag("explorer")
+        .title(folder_title(&path))
+        .tag(tag(s, &path))
         .child(&tv)
         .build();
 
     let state = Rc::new(State {
-        ctx,
-        page: page.clone(),
-        up_btn: up_btn.clone(),
-        crumbs,
+        s: s.clone(),
+        path,
+        mode_folders: mode_folders.clone(),
+        mode_files: mode_files.clone(),
         live_bar,
         live_label,
         body,
-        current_path: RefCell::new(initial_path.clone()),
-        mode: Cell::new(Mode::Folders),
-        sort_by: Cell::new(SortBy::Size),
-        descending: Cell::new(true),
         listing: RefCell::new(None),
         files_result: RefCell::new(None),
         active_job: RefCell::new(None),
+        loading: Cell::new(None),
         req_gen: Cell::new(0),
-        on_ready: RefCell::new(on_ready),
+        shown: Cell::new(None),
     });
+    build_breadcrumbs(&state, &crumbs);
 
-    // Wire header actions
-    {
-        let st = state.clone();
-        up_btn.connect_clicked(move |_| {
-            let parent = st.current_path.borrow().parent().map(Path::to_path_buf);
-            if let Some(p) = parent {
-                navigate_to(&st, p);
-            }
-        });
-    }
-    {
-        let st = state.clone();
-        copy_btn.connect_clicked(move |b| {
-            let p = st.current_path.borrow().display().to_string();
-            widgets::copy_text(b, &st.ctx.toasts, &p, "Path copied");
-        });
-    }
-    {
-        let st = state.clone();
-        open_btn.connect_clicked(move |_| {
-            let p = st.current_path.borrow().clone();
-            widgets::open_in_files(&st.ctx.window, &st.ctx.toasts, &p);
-        });
-    }
-    {
-        let st = state.clone();
-        cancel_btn.connect_clicked(move |_| cancel_active(&st));
-    }
-    {
-        let st = state.clone();
-        mode_folders.connect_toggled(move |b| {
-            if b.is_active() && st.mode.get() != Mode::Folders {
-                st.mode.set(Mode::Folders);
-                if st.listing.borrow().is_some() {
-                    render_folders(&st);
-                } else {
-                    let p = st.current_path.borrow().clone();
-                    load_folder(&st, p);
-                }
-            }
-        });
-    }
-    {
-        let st = state.clone();
-        mode_files.connect_toggled(move |b| {
-            if b.is_active() && st.mode.get() != Mode::Files {
-                st.mode.set(Mode::Files);
-                if st.files_result.borrow().is_some() {
-                    render_files(&st);
-                } else {
-                    let p = st.current_path.borrow().clone();
-                    load_files(&st, p);
-                }
+    let w = Rc::downgrade(&state);
+    up_btn.connect_clicked(move |_| {
+        if let Some(st) = w.upgrade() {
+            open_parent(&st);
+        }
+    });
+    let w = Rc::downgrade(&state);
+    copy_btn.connect_clicked(move |b| {
+        if let Some(st) = w.upgrade() {
+            let p = st.path.display().to_string();
+            widgets::copy_text(b, &st.s.ctx.toasts, &p, "Path copied");
+        }
+    });
+    let w = Rc::downgrade(&state);
+    open_btn.connect_clicked(move |_| {
+        if let Some(st) = w.upgrade() {
+            widgets::open_in_files(&st.s.ctx.window, &st.s.ctx.toasts, &st.path);
+        }
+    });
+    let w = Rc::downgrade(&state);
+    cancel_btn.connect_clicked(move |_| {
+        if let Some(st) = w.upgrade() {
+            cancel_active(&st);
+        }
+    });
+    for (btn, mode) in [(&mode_folders, Mode::Folders), (&mode_files, Mode::Files)] {
+        let w = Rc::downgrade(&state);
+        btn.connect_toggled(move |b| {
+            if let Some(st) = w.upgrade()
+                && b.is_active()
+                && st.s.mode.get() != mode
+            {
+                st.s.mode.set(mode);
+                show_current(&st);
             }
         });
     }
 
-    // Stop any running worker job if the user pops this page.
-    {
-        let st = state.clone();
-        page.connect_hidden(move |_| cancel_active(&st));
-    }
+    let keys = gtk::ShortcutController::new();
+    let w = Rc::downgrade(&state);
+    keys.add_shortcut(gtk::Shortcut::new(
+        gtk::ShortcutTrigger::parse_string("<Alt>Up"),
+        Some(gtk::CallbackAction::new(move |_, _| {
+            if let Some(st) = w.upgrade() {
+                open_parent(&st);
+            }
+            glib::Propagation::Stop
+        })),
+    ));
+    page.add_controller(keys);
 
-    navigate_to(&state, initial_path);
+    // Load (or redraw after a mode or sort change elsewhere) when shown; stop
+    // any running worker job when another page covers this one or it's popped.
+    let st = state.clone();
+    page.connect_showing(move |_| show_current(&st));
+    page.connect_hidden(move |_| stop(&state));
     page
 }
 
-fn cancel_active(st: &Rc<State>) {
+/// Into a subfolder: a new page on top, so going back goes up.
+fn open_child(st: &Rc<State>, path: PathBuf) {
+    st.s.ctx.nav.push(&folder_page(&st.s, path, false));
+}
+
+fn open_parent(st: &Rc<State>) {
+    if let Some(p) = st.path.parent() {
+        open_ancestor(st, p.to_path_buf());
+    }
+}
+
+/// Up to an ancestor: back to its page, or, above where the Explorer
+/// started, to a new bottom page.
+fn open_ancestor(st: &Rc<State>, path: PathBuf) {
+    let nav = &st.s.ctx.nav;
+    if let Some(page) = nav.find_page(&tag(&st.s, &path)) {
+        nav.pop_to_page(&page);
+        return;
+    }
+    let page = folder_page(&st.s, path, true);
+    let prefix = tag_prefix(&st.s);
+    let mut stack: Vec<adw::NavigationPage> = nav
+        .navigation_stack()
+        .iter::<adw::NavigationPage>()
+        .filter_map(Result::ok)
+        .collect();
+    let bottom = stack
+        .iter()
+        .position(|p| p.tag().is_some_and(|t| t.starts_with(&prefix)))
+        .unwrap_or(stack.len());
+    stack.insert(bottom, page.clone());
+    nav.replace(&stack);
+    nav.pop_to_page(&page);
+}
+
+/// Bring the page in line with the Explorer's mode and sort: draw what's
+/// loaded, or load it.
+fn show_current(st: &Rc<State>) {
+    let mode = st.s.mode.get();
+    st.mode_folders.set_active(mode == Mode::Folders);
+    st.mode_files.set_active(mode == Mode::Files);
+    let have = match mode {
+        Mode::Folders => st.listing.borrow().is_some(),
+        Mode::Files => st.files_result.borrow().is_some(),
+    };
+    if have {
+        if st.shown.get() != Some(view(st)) {
+            match mode {
+                Mode::Folders => render_folders(st),
+                Mode::Files => render_files(st),
+            }
+        }
+    } else if st.loading.get() != Some(mode) {
+        match mode {
+            Mode::Folders => load_folder(st),
+            Mode::Files => load_files(st),
+        }
+    }
+}
+
+fn view(st: &State) -> (Mode, SortBy, bool) {
+    (st.s.mode.get(), st.s.sort_by.get(), st.s.descending.get())
+}
+
+fn cancel_active(st: &State) {
     if let Some(job) = st.active_job.borrow().as_ref() {
         job.cancel();
     }
 }
 
-fn navigate_to(st: &Rc<State>, path: PathBuf) {
-    *st.current_path.borrow_mut() = path.clone();
-    *st.listing.borrow_mut() = None;
-    *st.files_result.borrow_mut() = None;
-    st.up_btn.set_sensitive(path.parent().is_some());
-    st.page.set_title(&folder_title(&path));
-    rebuild_breadcrumbs(st, &path);
-
-    match st.mode.get() {
-        Mode::Folders => load_folder(st, path),
-        Mode::Files => load_files(st, path),
-    }
+/// Cancel the running job and drop its result; showing the page loads again.
+fn stop(st: &State) {
+    cancel_active(st);
+    st.req_gen.set(st.req_gen.get().wrapping_add(1));
+    *st.active_job.borrow_mut() = None;
+    st.loading.set(None);
+    st.live_bar.set_reveal_child(false);
 }
 
 fn folder_title(path: &Path) -> String {
@@ -277,12 +367,10 @@ fn folder_title(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
-fn rebuild_breadcrumbs(st: &Rc<State>, path: &Path) {
-    while let Some(c) = st.crumbs.first_child() {
-        st.crumbs.remove(&c);
-    }
+fn build_breadcrumbs(st: &Rc<State>, crumbs: &gtk::Box) {
     let mut acc = PathBuf::new();
-    let parts: Vec<(String, PathBuf)> = path
+    let parts: Vec<(String, PathBuf)> = st
+        .path
         .components()
         .filter_map(|comp| match comp {
             Component::RootDir => {
@@ -301,7 +389,7 @@ fn rebuild_breadcrumbs(st: &Rc<State>, path: &Path) {
         if i > 0 {
             let sep = gtk::Label::new(Some("›"));
             sep.add_css_class("dim-label");
-            st.crumbs.append(&sep);
+            crumbs.append(&sep);
         }
         let btn = gtk::Button::builder().label(label).build();
         btn.add_css_class("flat");
@@ -309,28 +397,25 @@ fn rebuild_breadcrumbs(st: &Rc<State>, path: &Path) {
             btn.add_css_class("heading");
             btn.set_sensitive(false);
         } else {
-            let st_c = st.clone();
+            let w = Rc::downgrade(st);
             let t = target.clone();
-            btn.connect_clicked(move |_| navigate_to(&st_c, t.clone()));
+            btn.connect_clicked(move |_| {
+                if let Some(st) = w.upgrade() {
+                    open_ancestor(&st, t.clone());
+                }
+            });
         }
-        st.crumbs.append(&btn);
+        crumbs.append(&btn);
     }
 }
 
-fn load_folder(st: &Rc<State>, path: PathBuf) {
-    cancel_active(st);
-    let gen_id = st.req_gen.get().wrapping_add(1);
-    st.req_gen.set(gen_id);
-
-    st.live_label
-        .set_label(&format!("Measuring {}…", path.display()));
-    st.live_bar.set_reveal_child(true);
-
-    // Show clean loading state if body is empty.
-    if st.body.first_child().is_none() {
-        let sp = adw::StatusPage::builder()
-            .title("Measuring…")
-            .description(path.display().to_string())
+fn loading_status(st: &State, title: &str) {
+    st.shown.set(None);
+    clear_box(&st.body);
+    st.body.append(
+        &adw::StatusPage::builder()
+            .title(title)
+            .description(st.path.display().to_string())
             .child(
                 &adw::Spinner::builder()
                     .width_request(36)
@@ -338,29 +423,73 @@ fn load_folder(st: &Rc<State>, path: PathBuf) {
                     .halign(gtk::Align::Center)
                     .build(),
             )
-            .build();
-        st.body.append(&sp);
-    }
+            .build(),
+    );
+}
 
-    let who = if st.ctx.elevated {
+fn who(st: &State) -> Who {
+    if st.s.ctx.elevated {
         Who::Root
     } else {
         Who::User
-    };
+    }
+}
+
+/// Start a request: cancel the previous one, return its generation.
+fn begin(st: &State, mode: Mode, live: String) -> u64 {
+    cancel_active(st);
+    let gen_id = st.req_gen.get().wrapping_add(1);
+    st.req_gen.set(gen_id);
+    st.loading.set(Some(mode));
+    st.live_label.set_label(&live);
+    st.live_bar.set_reveal_child(true);
+    gen_id
+}
+
+/// A request ended. `false` if it was superseded and its result is dropped.
+fn end(st: &State, gen_id: u64) -> bool {
+    if st.req_gen.get() != gen_id {
+        return false;
+    }
+    *st.active_job.borrow_mut() = None;
+    st.loading.set(None);
+    st.live_bar.set_reveal_child(false);
+    true
+}
+
+fn finish(st: &State, err: Option<anyhow::Error>) {
+    match err {
+        None => {}
+        Some(e) if jobs::is_cancelled(&e) => {
+            let t = adw::Toast::new("Stopped");
+            t.set_timeout(2);
+            st.s.ctx.toasts.add_toast(t);
+        }
+        Some(e) => show_error(st, &format!("{e:#}")),
+    }
+    if let Some(cb) = st.s.on_ready.borrow_mut().take() {
+        cb();
+    }
+}
+
+fn load_folder(st: &Rc<State>) {
+    let path = st.path.clone();
+    let gen_id = begin(st, Mode::Folders, format!("Measuring {}…", path.display()));
+    loading_status(st, "Measuring…");
+
     let p_clone = path.clone();
-    let (job, fut) = jobs::start(&st.ctx.root, who, move |w, progress| {
+    let (job, fut) = jobs::start(&st.s.ctx.root, who(st), move |w, progress| {
         w.list_folder(&p_clone, |n| progress.store(n, Relaxed))
     });
     *st.active_job.borrow_mut() = Some(job.clone());
 
     let st_t = st.clone();
-    let j = job.clone();
     let disp = path.display().to_string();
     let tick = glib::timeout_add_local(Duration::from_millis(200), move || {
         if st_t.req_gen.get() != gen_id {
             return glib::ControlFlow::Break;
         }
-        let n = j.progress.load(Relaxed);
+        let n = job.progress.load(Relaxed);
         if n > 0 {
             st_t.live_label.set_label(&format!(
                 "Measuring {disp} · {} items",
@@ -374,64 +503,28 @@ fn load_folder(st: &Rc<State>, path: PathBuf) {
     glib::spawn_future_local(async move {
         let res = fut.await;
         tick.remove();
-        if st.req_gen.get() != gen_id {
+        if !end(&st, gen_id) {
             return;
         }
-        *st.active_job.borrow_mut() = None;
-        st.live_bar.set_reveal_child(false);
-
-        match res {
+        let err = match res {
             Ok(listing) => {
                 *st.listing.borrow_mut() = Some(listing);
-                if st.mode.get() == Mode::Folders {
-                    render_folders(&st);
-                }
+                show_current(&st);
+                None
             }
-            Err(e) if jobs::is_cancelled(&e) => {
-                let t = adw::Toast::new("Stopped");
-                t.set_timeout(2);
-                st.ctx.toasts.add_toast(t);
-            }
-            Err(e) => {
-                show_error(&st, &format!("{e:#}"));
-            }
-        }
-        if let Some(cb) = st.on_ready.borrow_mut().take() {
-            cb();
-        }
+            Err(e) => Some(e),
+        };
+        finish(&st, err);
     });
 }
 
-fn load_files(st: &Rc<State>, path: PathBuf) {
-    cancel_active(st);
-    let gen_id = st.req_gen.get().wrapping_add(1);
-    st.req_gen.set(gen_id);
+fn load_files(st: &Rc<State>) {
+    let path = st.path.clone();
+    let gen_id = begin(st, Mode::Files, format!("Searching {}…", path.display()));
+    loading_status(st, "Searching…");
 
-    st.live_label
-        .set_label(&format!("Searching {}…", path.display()));
-    st.live_bar.set_reveal_child(true);
-
-    clear_box(&st.body);
-    let sp = adw::StatusPage::builder()
-        .title("Searching…")
-        .description(path.display().to_string())
-        .child(
-            &adw::Spinner::builder()
-                .width_request(36)
-                .height_request(36)
-                .halign(gtk::Align::Center)
-                .build(),
-        )
-        .build();
-    st.body.append(&sp);
-
-    let who = if st.ctx.elevated {
-        Who::Root
-    } else {
-        Who::User
-    };
     let opts = FilesOptions {
-        paths: vec![path.clone()],
+        paths: vec![path],
         count: 25,
         min_bytes: 1 << 20,
         largest: true,
@@ -439,18 +532,17 @@ fn load_files(st: &Rc<State>, path: PathBuf) {
         unused: false,
         ..Default::default()
     };
-    let (job, fut) = jobs::start(&st.ctx.root, who, move |w, progress| {
+    let (job, fut) = jobs::start(&st.s.ctx.root, who(st), move |w, progress| {
         w.files(&opts, |n| progress.store(n, Relaxed))
     });
     *st.active_job.borrow_mut() = Some(job.clone());
 
     let st_t = st.clone();
-    let j = job.clone();
     let tick = glib::timeout_add_local(Duration::from_millis(200), move || {
         if st_t.req_gen.get() != gen_id {
             return glib::ControlFlow::Break;
         }
-        let n = j.progress.load(Relaxed);
+        let n = job.progress.load(Relaxed);
         if n > 0 {
             st_t.live_label
                 .set_label(&format!("{} files…", widgets::fmt_count(n)));
@@ -462,31 +554,18 @@ fn load_files(st: &Rc<State>, path: PathBuf) {
     glib::spawn_future_local(async move {
         let res = fut.await;
         tick.remove();
-        if st.req_gen.get() != gen_id {
+        if !end(&st, gen_id) {
             return;
         }
-        *st.active_job.borrow_mut() = None;
-        st.live_bar.set_reveal_child(false);
-
-        match res {
+        let err = match res {
             Ok(result) => {
                 *st.files_result.borrow_mut() = Some(result);
-                if st.mode.get() == Mode::Files {
-                    render_files(&st);
-                }
+                show_current(&st);
+                None
             }
-            Err(e) if jobs::is_cancelled(&e) => {
-                let t = adw::Toast::new("Stopped");
-                t.set_timeout(2);
-                st.ctx.toasts.add_toast(t);
-            }
-            Err(e) => {
-                show_error(&st, &format!("{e:#}"));
-            }
-        }
-        if let Some(cb) = st.on_ready.borrow_mut().take() {
-            cb();
-        }
+            Err(e) => Some(e),
+        };
+        finish(&st, err);
     });
 }
 
@@ -495,6 +574,7 @@ fn render_folders(st: &Rc<State>) {
     let Some(listing) = st.listing.borrow().clone() else {
         return;
     };
+    st.shown.set(Some(view(st)));
 
     if !listing.readable {
         let sp = adw::StatusPage::builder()
@@ -538,21 +618,18 @@ fn render_folders(st: &Rc<State>) {
     if !tm_items.is_empty() {
         let entries_click = listing.entries.clone();
         let base_path = listing.path.clone();
-        let st_click = st.clone();
+        let w = Rc::downgrade(st);
         let tm = treemap::build_widget(
             tm_items,
             total_bytes,
             Rc::new(move |idx| {
-                if let Some(e) = entries_click.get(idx) {
-                    let target = base_path.join(&e.name);
+                if let Some(st) = w.upgrade()
+                    && let Some(e) = entries_click.get(idx)
+                {
                     if e.dir {
-                        navigate_to(&st_click, target);
+                        open_child(&st, base_path.join(&e.name));
                     } else {
-                        widgets::open_in_files(
-                            &st_click.ctx.window,
-                            &st_click.ctx.toasts,
-                            &base_path,
-                        );
+                        widgets::open_in_files(&st.s.ctx.window, &st.s.ctx.toasts, &base_path);
                     }
                 }
             }),
@@ -582,7 +659,7 @@ fn render_folders(st: &Rc<State>) {
     let sort_model = gtk::StringList::new(&["Size", "Name", "Files", "Modified"]);
     let sort_dd = gtk::DropDown::builder()
         .model(&sort_model)
-        .selected(match st.sort_by.get() {
+        .selected(match st.s.sort_by.get() {
             SortBy::Size => 0,
             SortBy::Name => 1,
             SortBy::Files => 2,
@@ -590,41 +667,44 @@ fn render_folders(st: &Rc<State>) {
         })
         .build();
     {
-        let st_s = st.clone();
+        let w = Rc::downgrade(st);
         sort_dd.connect_selected_notify(move |dd| {
+            let Some(st) = w.upgrade() else { return };
             let next = match dd.selected() {
                 1 => SortBy::Name,
                 2 => SortBy::Files,
                 3 => SortBy::Modified,
                 _ => SortBy::Size,
             };
-            if st_s.sort_by.get() != next {
-                st_s.sort_by.set(next);
+            if st.s.sort_by.get() != next {
+                st.s.sort_by.set(next);
                 // Natural defaults: Name ascending, others descending.
-                st_s.descending.set(next != SortBy::Name);
-                render_folders(&st_s);
+                st.s.descending.set(next != SortBy::Name);
+                render_folders(&st);
             }
         });
     }
     sort_box.append(&sort_dd);
 
     let dir_btn = gtk::Button::builder()
-        .icon_name(if st.descending.get() {
+        .icon_name(if st.s.descending.get() {
             "view-sort-descending-symbolic"
         } else {
             "view-sort-ascending-symbolic"
         })
-        .tooltip_text(if st.descending.get() {
+        .tooltip_text(if st.s.descending.get() {
             "Descending"
         } else {
             "Ascending"
         })
         .build();
     {
-        let st_d = st.clone();
+        let w = Rc::downgrade(st);
         dir_btn.connect_clicked(move |_| {
-            st_d.descending.set(!st_d.descending.get());
-            render_folders(&st_d);
+            if let Some(st) = w.upgrade() {
+                st.s.descending.set(!st.s.descending.get());
+                render_folders(&st);
+            }
         });
     }
     sort_box.append(&dir_btn);
@@ -633,8 +713,8 @@ fn render_folders(st: &Rc<State>) {
 
     // 3. Sortable list of entries
     let mut indexed: Vec<(usize, &Entry)> = listing.entries.iter().enumerate().collect();
-    let sort_by = st.sort_by.get();
-    let desc = st.descending.get();
+    let sort_by = st.s.sort_by.get();
+    let desc = st.s.descending.get();
     indexed.sort_by(|a, b| {
         let ord = match sort_by {
             SortBy::Size => a.1.bytes.cmp(&b.1.bytes).then(b.1.name.cmp(&a.1.name)),
@@ -702,8 +782,8 @@ fn render_folders(st: &Rc<State>) {
             listing.path.clone()
         };
         row.add_suffix(&entry_actions_button(
-            &st.ctx.window,
-            &st.ctx.toasts,
+            &st.s.ctx.window,
+            &st.s.ctx.toasts,
             &open_target,
             &full_path,
             e.bytes,
@@ -712,9 +792,13 @@ fn render_folders(st: &Rc<State>) {
 
         if e.dir {
             widgets::make_nav_row(&row);
-            let st_n = st.clone();
+            let w = Rc::downgrade(st);
             let target = full_path.clone();
-            row.connect_activated(move |_| navigate_to(&st_n, target.clone()));
+            row.connect_activated(move |_| {
+                if let Some(st) = w.upgrade() {
+                    open_child(&st, target.clone());
+                }
+            });
         }
         g.add(&row);
     }
@@ -798,6 +882,7 @@ fn render_files(st: &Rc<State>) {
     let Some(res) = st.files_result.borrow().clone() else {
         return;
     };
+    st.shown.set(Some(view(st)));
 
     let summary = widgets::label(
         &format!(
@@ -862,16 +947,17 @@ fn file_entry_row(st: &Rc<State>, f: &FileEntry) -> adw::ActionRow {
     }
     if let Some(parent) = f.path.parent() {
         row.add_suffix(&widgets::open_files_button(
-            &st.ctx.window,
-            &st.ctx.toasts,
+            &st.s.ctx.window,
+            &st.s.ctx.toasts,
             parent,
         ));
     }
-    row.add_suffix(&widgets::copy_path_button(&st.ctx.toasts, &f.path));
+    row.add_suffix(&widgets::copy_path_button(&st.s.ctx.toasts, &f.path));
     row
 }
 
-fn show_error(st: &Rc<State>, msg: &str) {
+fn show_error(st: &State, msg: &str) {
+    st.shown.set(None);
     clear_box(&st.body);
     let sp = adw::StatusPage::builder()
         .icon_name("dialog-error-symbolic")
