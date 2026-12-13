@@ -642,7 +642,7 @@ dependencies = [
 
 [[package]]
 name = "gigamap-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -654,7 +654,7 @@ dependencies = [
 
 [[package]]
 name = "gigamap-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "blake3",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "gigamap-gtk"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "gigamap-core",

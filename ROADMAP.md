@@ -98,7 +98,7 @@ Alerts
 - [x] "Report a problem": copies the report and recent errors for pasting into a GitHub issue (no telemetry). (`gigamap report-problem`; `gigamap_core::problem` for the app's button; errors kept in `~/.local/state/gigamap/errors.jsonl`.)
 - [x] Security review of the worker and cleanup code; fix findings. (Findings and fixes in the commit message.)
 - [ ] 👤 Beta: a few people on other atomic systems (Silverblue, Bluefin, Aurora) send `gigamap report --json`; fix what differs from expectations.
-- [ ] 👤 First public release.
+- [x] 👤 First public release. (v0.1.1: GitHub Release with the CLI tarball and Flatpak bundle; website and Flatpak repo updated.)
 
 ## M5 Later
 - [x] History: keep small snapshots of reports and show what grew since last week. (`gigamap history [--days N]`, a "Grew since last week" section and `growth` in `report --json`. Summaries in `~/.local/state/gigamap/history.json`: reports (CLI, and the app's unprivileged ones via the worker) add totals, categories and the biggest folders; the alerts check adds disk totals. Hourly for 2 days, daily for 2 weeks, weekly for 26 weeks. Checked on this machine with a scratch state folder. Left: show it in the GTK app; the app's unlocked (root) reports aren't recorded yet.)
