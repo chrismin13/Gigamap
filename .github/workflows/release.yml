@@ -91,12 +91,17 @@ jobs:
         env:
           FLATPAK_GPG_KEY: ${{ secrets.FLATPAK_GPG_KEY }}
         run: |
-          if [ -n "$FLATPAK_GPG_KEY" ]; then
-            export FLATPAK_GPG_HOMEDIR=$(mktemp -d)
-            chmod 700 "$FLATPAK_GPG_HOMEDIR"
-            printf '%s' "$FLATPAK_GPG_KEY" | base64 -d | gpg --homedir "$FLATPAK_GPG_HOMEDIR" --batch --import
-            export FLATPAK_GPG_KEY_ID=$(gpg --homedir "$FLATPAK_GPG_HOMEDIR" --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')
+          # System-wide installs refuse unsigned repositories. The secret is
+          # the base64 of `gpg --export-secret-keys` (no passphrase).
+          if [ -z "$FLATPAK_GPG_KEY" ]; then
+            echo "::error::Missing FLATPAK_GPG_KEY repository secret."
+            exit 1
           fi
+          export FLATPAK_GPG_HOMEDIR=$(mktemp -d)
+          chmod 700 "$FLATPAK_GPG_HOMEDIR"
+          printf '%s' "$FLATPAK_GPG_KEY" | base64 -d | gpg --homedir "$FLATPAK_GPG_HOMEDIR" --batch --import
+          export FLATPAK_GPG_KEY_ID=$(gpg --homedir "$FLATPAK_GPG_HOMEDIR" --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')
+          test -n "$FLATPAK_GPG_KEY_ID"
           scripts/flatpak-repo.sh gigamap.flatpak _site "https://$SITE_DOMAIN"
           printf '%s\n' "$SITE_DOMAIN" >_site/CNAME
       - uses: actions/upload-pages-artifact@v3
