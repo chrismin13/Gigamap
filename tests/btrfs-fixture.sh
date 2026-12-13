@@ -368,7 +368,7 @@ fs = next(f for f in r["filesystems"] if f["fs"]["uuid"] == fs_uuid)
 unalloc_before = fs["unallocated"]
 has_bal_sugg = any(s["kind"] == "balance" for s in r["suggestions"])
 has_unalloc_finding = any(
-    "reserved" in x["title"] or 'could report "full"' in x["title"]
+    "allocated to data" in x["title"] or "may report full" in x["title"]
     for x in fs["findings"]
 )
 print(f"     before balance: unallocated={unalloc_before / MIB:.1f} MiB, "

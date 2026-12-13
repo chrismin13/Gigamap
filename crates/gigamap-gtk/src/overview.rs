@@ -331,7 +331,7 @@ fn build_findings_group(
 
         // Attach contextual "What's this?" if the finding mentions an advanced term.
         let lower = format!("{} {}", x.title, x.detail).to_lowercase();
-        if lower.contains("reserved") {
+        if lower.contains("allocated") {
             row.add_suffix(&help::help_button(Term::Unallocated));
         } else if lower.contains("balance") {
             row.add_suffix(&help::help_button(Term::Balance));
