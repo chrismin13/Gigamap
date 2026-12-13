@@ -4,9 +4,31 @@ See where your disk space went and get it back, on atomic Linux (Fedora Silverbl
 
 On these systems `df` and `du` miss a lot: snapshots, OS versions, Flatpak runtimes and containers hide or double-count space. Gigamap gives one breakdown that adds up to what the disk really uses, then helps clean up safely.
 
-> Early development: a CLI for now, GTK app planned. See [ROADMAP.md](ROADMAP.md).
+Early development — see [ROADMAP.md](ROADMAP.md).
 
-## Usage
+## Run the app
+
+### Build and install as a Flatpak (recommended — includes exact sizes & system cleanups)
+
+```sh
+flatpak install flathub org.gnome.Sdk//50 org.freedesktop.Sdk.Extension.rust-stable//25.08 org.flatpak.Builder
+scripts/flatpak.sh install         # builds and installs system-wide (asks for your password)
+flatpak run com.chrismin13.Gigamap
+```
+
+Gigamap must be installed system-wide (`--system`) to unlock exact sizes and system cleanups, because for safety it refuses to ask for your password to run a copy owned by your user (remove any per-user copy with `flatpak uninstall --user com.chrismin13.Gigamap`).
+
+### Run directly from source (quick dev loop)
+
+```sh
+flatpak install flathub org.gnome.Sdk//50 org.freedesktop.Sdk.Extension.rust-stable//25.08
+scripts/gtk.sh run                     # build and open the app
+GIGAMAP_DRY_RUN=1 scripts/gtk.sh run   # same, but cleanups only pretend
+```
+
+Unlocking exact sizes from `scripts/gtk.sh run` requires a root-owned CLI (`sudo install -m 755 target/debug/gigamap /usr/local/bin/gigamap` then `GIGAMAP_CLI=/usr/local/bin/gigamap scripts/gtk.sh run`).
+
+## Command line
 
 ```sh
 cargo build --release
@@ -43,14 +65,13 @@ Every output is a JSON object with a top-level `"version"` integer (currently `1
 
 ## Development
 
-`scripts/check.sh` runs the fast checks. The GTK app (`gigamap-gtk`) builds inside the GNOME SDK, so only Flatpak is needed:
+`scripts/check.sh` runs the fast checks (fmt, clippy, unit tests, and the GTK app lints when the GNOME SDK is installed):
 
 ```sh
-flatpak install flathub org.gnome.Sdk//50 org.freedesktop.Sdk.Extension.rust-stable//25.08
-scripts/gtk.sh run                 # build and open the app
+scripts/check.sh
 scripts/screenshot.sh overview     # capture a page to target/screenshots/ (no screen needed)
-GIGAMAP_DRY_RUN=1 scripts/gtk.sh run   # the app, but cleanups only pretend
-scripts/flatpak.sh                 # build the Flatpak bundle (needs org.flatpak.Builder)
+scripts/flatpak.sh                 # build the Flatpak bundle without installing
+scripts/flatpak.sh install --user  # per-user test install (cannot elevate for root actions)
 ```
 
 ## How it works

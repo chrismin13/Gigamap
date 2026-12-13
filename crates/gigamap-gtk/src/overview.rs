@@ -78,7 +78,7 @@ pub fn populate(container: &gtk::Box, report: &Report, cb: &Callbacks) {
         );
     }
     if !infos.is_empty() {
-        container.append(&build_findings_group("Worth Knowing", &infos, false));
+        container.append(&build_findings_group("Notes", &infos, false));
     }
 
     // 6. Storage Areas (btrfs subvolumes when exact sizes are unlocked).
@@ -114,7 +114,7 @@ fn build_disk_hero(f: &FsReport) -> gtk::Box {
     // Top row: Disk title + Exact/Estimated pill + What's this?
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let name = f.name();
-    let title = widgets::label(&format!("Disk “{name}”"), &["title-2"]);
+    let title = widgets::label(&name, &["title-2"]);
     title.set_hexpand(true);
     top.append(&title);
 
@@ -151,7 +151,7 @@ fn build_disk_hero(f: &FsReport) -> gtk::Box {
     stats.append(&used_lbl);
 
     let free_lbl = widgets::label(
-        &format!("about {} free", human(f.free_estimate)),
+        &format!("{} free", human(f.free_estimate)),
         &["numeric", "dim-label"],
     );
     free_lbl.set_wrap(false);
@@ -251,7 +251,7 @@ fn build_disk_hero(f: &FsReport) -> gtk::Box {
             None,
         );
         add_kv(
-            "Metadata (records of your files)",
+            "Metadata",
             &format!(
                 "{} used of {} allocated ({:.0}% full, {:.1}× copies)",
                 human(f.fs.metadata.used),
@@ -262,19 +262,9 @@ fn build_disk_hero(f: &FsReport) -> gtk::Box {
             human(f.metadata_on_disk),
             Some(Term::Metadata),
         );
-        add_kv(
-            "Unallocated space",
-            "Free raw disk chunks available to either data or metadata",
-            human(f.unallocated),
-            Some(Term::Balance),
-        );
+        add_kv("Unallocated", "", human(f.unallocated), Some(Term::Balance));
         if f.fs.global_reserve > 0 {
-            add_kv(
-                "Global reserve",
-                "Space held back by btrfs for emergency operations",
-                human(f.fs.global_reserve),
-                None,
-            );
+            add_kv("Global reserve", "", human(f.fs.global_reserve), None);
         }
     }
     if !f.fs.devices.is_empty() {
@@ -344,21 +334,12 @@ fn build_cleanup_summary(report: &Report, cb: &Callbacks) -> adw::PreferencesGro
         .count();
     let caution_count = report.suggestions.len() - safe_count;
 
-    let mut desc = format!(
-        "Nothing has been deleted yet. {} safe to clear ({})",
-        safe_count,
-        human(safe_bytes)
-    );
+    let mut desc = format!("{} safe ({})", safe_count, human(safe_bytes));
     if caution_count > 0 {
-        desc.push_str(&format!(" · {} to review first", caution_count));
+        desc.push_str(&format!(" · {} to review", caution_count));
     }
-    desc.push('.');
 
-    let g = widgets::group_with_help(
-        &format!("Could Be Freed: up to {}", human(total)),
-        Some(&desc),
-        Term::TrashVsDelete,
-    );
+    let g = widgets::group(&format!("Clean Up — up to {}", human(total)), Some(&desc));
 
     // Show top 3 suggestions as a quick preview, then a prominent Review & Clean Up row.
     for s in report.suggestions.iter().take(3) {
@@ -372,16 +353,12 @@ fn build_cleanup_summary(report: &Report, cb: &Callbacks) -> adw::PreferencesGro
     }
 
     let more_label = if report.suggestions.len() > 3 {
-        format!(
-            "Review All {} Cleanup Suggestions…",
-            report.suggestions.len()
-        )
+        format!("Review All {}…", report.suggestions.len())
     } else {
-        "Review & Clean Up…".to_string()
+        "Review…".to_string()
     };
     let action_row = adw::ActionRow::builder()
         .title(&more_label)
-        .subtitle("Pick what to remove, preview every file or command, then apply")
         .use_markup(false)
         .activatable(true)
         .build();
@@ -398,28 +375,15 @@ fn build_categories_group(f: &FsReport, cb: &Callbacks) -> Option<adw::Preferenc
     let b = f.breakdown.as_ref()?;
     let exact = f.sampled.is_some();
     let g = if exact {
-        widgets::group_with_help(
-            "What's Using It",
-            Some(
-                "Click any category to look inside. “Frees” is smaller than the size when data is \
-                 shared with another app, container or snapshot.",
-            ),
-            Term::ExclusiveSize,
-        )
+        widgets::group_with_help("Usage", None, Term::ExclusiveSize)
     } else {
-        widgets::group(
-            "What's Using It",
-            Some("Click any category to look inside its apps, folders and details."),
-        )
+        widgets::group("Usage", None)
     };
 
     for c in b.categories.iter().filter(|c| c.bytes >= 1 << 20) {
         let mut subtitle = c.description.clone();
         if c.exclusive_bytes.is_none() && c.unreadable_dirs > 0 {
-            subtitle.push_str(&format!(
-                " · {} folders need exact sizes unlocked",
-                c.unreadable_dirs
-            ));
+            subtitle.push_str(&format!(" · {} folders unreadable", c.unreadable_dirs));
         }
         let row = widgets::size_row(
             &c.name,
@@ -443,12 +407,7 @@ fn build_categories_group(f: &FsReport, cb: &Callbacks) -> Option<adw::Preferenc
 
     // Metadata row (btrfs only)
     if f.is_btrfs() {
-        let meta_row = widgets::size_row(
-            "Records of your files",
-            "How btrfs tracks where everything is (stored twice for safety)",
-            &human(f.metadata_on_disk),
-            None,
-        );
+        let meta_row = widgets::size_row("Metadata", "", &human(f.metadata_on_disk), None);
         let prefix = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         prefix.set_valign(gtk::Align::Center);
         prefix.append(&widgets::color_dot(widgets::category_rgb("metadata")));
@@ -462,8 +421,8 @@ fn build_categories_group(f: &FsReport, cb: &Callbacks) -> Option<adw::Preferenc
     if exact {
         if b.unaccounted.unsigned_abs() >= 1 << 20 {
             let row = widgets::size_row(
-                "Deleted, but still in use",
-                "Files deleted while a program still holds them open (freed when it closes)",
+                "Deleted Files Still Open",
+                "Freed when the programs using them close",
                 &human(b.unaccounted.unsigned_abs()),
                 None,
             );
@@ -472,8 +431,8 @@ fn build_categories_group(f: &FsReport, cb: &Callbacks) -> Option<adw::Preferenc
         }
     } else if b.unaccounted > 1 << 20 {
         let row = widgets::size_row(
-            "Couldn't look into",
-            "Unlock exact sizes to see protected folders, snapshots and hidden storage",
+            "Not Measured",
+            "Unlock exact sizes to measure",
             &human(b.unaccounted as u64),
             None,
         );
@@ -486,7 +445,7 @@ fn build_categories_group(f: &FsReport, cb: &Callbacks) -> Option<adw::Preferenc
     } else if b.unaccounted < -(1 << 20) {
         let row = widgets::size_row(
             "Overcounted",
-            "Shared or compressed data counted more than once above; unlock exact sizes to resolve",
+            "Unlock exact sizes for accurate totals",
             &format!("−{}", human(b.unaccounted.unsigned_abs())),
             None,
         );
@@ -497,8 +456,7 @@ fn build_categories_group(f: &FsReport, cb: &Callbacks) -> Option<adw::Preferenc
 
     // Quick link to Folder Explorer
     let browse_row = adw::ActionRow::builder()
-        .title("Explore Folders & Biggest Files")
-        .subtitle("Visual treemap, sortable folder sizes and biggest/oldest files")
+        .title("Explore Folders")
         .use_markup(false)
         .activatable(true)
         .build();
@@ -521,20 +479,20 @@ fn default_browse_root() -> PathBuf {
 
 fn build_scan_caption(f: &FsReport) -> Option<gtk::Label> {
     let b = f.breakdown.as_ref()?;
-    let mut checked = format!("Checked {} files", widgets::fmt_count(b.scan.files));
+    let mut checked = format!("{} files", widgets::fmt_count(b.scan.files));
     match &f.sampled {
         Some(s) => {
             let worst = s.categories.iter().map(|c| c.margin).max().unwrap_or(0);
             checked.push_str(&format!(
-                "; exact sizes measured (to within {}) in {:.1}s.",
+                " · ±{} · {:.1}s",
                 human(worst),
                 b.scan.elapsed.as_secs_f64() + s.elapsed.as_secs_f64()
             ));
         }
         None => {
-            checked.push_str(&format!(" in {:.1}s.", b.scan.elapsed.as_secs_f64()));
+            checked.push_str(&format!(" · {:.1}s", b.scan.elapsed.as_secs_f64()));
             if let Some(e) = f.sample_error.as_ref().filter(|e| *e != "needs root") {
-                checked.push_str(&format!(" Exact sizes unavailable: {e}"));
+                checked.push_str(&format!(" · exact sizes unavailable: {e}"));
             }
         }
     }
@@ -550,23 +508,16 @@ fn build_subvolumes_group(f: &FsReport, cb: &Callbacks) -> Option<adw::Preferenc
     if items.is_empty() {
         return None;
     }
-    let g = widgets::group_with_help(
-        "Storage Areas (Subvolumes)",
-        Some(
-            "Btrfs splits the disk into independent areas that share its free space. Snapshots \
-             are areas too.",
-        ),
-        Term::Subvolume,
-    );
+    let g = widgets::group_with_help("Subvolumes", None, Term::Subvolume);
     for v in items {
         let title = match &v.mounted_at {
             Some(m) => m.display().to_string(),
             None => format!("hidden: {}", v.path.display()),
         };
         let subtitle = if v.mounted_at.is_some() {
-            format!("Subvolume ID {}", v.id)
+            format!("ID {}", v.id)
         } else {
-            format!("Subvolume ID {} · not mounted as a visible folder", v.id)
+            format!("ID {} · not mounted", v.id)
         };
         let row = widgets::size_row(
             &title,
@@ -589,28 +540,24 @@ fn build_deployments_group(
     deps: &[gigamap_core::ostree::Deployment],
     cb: &Callbacks,
 ) -> adw::PreferencesGroup {
-    let g = widgets::group_with_help(
-        "System Versions",
-        Some("Read-only copies of the operating system kept on this computer."),
-        Term::SystemVersion,
-    );
+    let g = widgets::group_with_help("System Versions", None, Term::SystemVersion);
     for d in deps {
         let mut tags = Vec::new();
         if d.booted {
-            tags.push("running now");
+            tags.push("running");
         }
         if d.staged {
-            tags.push("update ready for next restart");
+            tags.push("staged for next boot");
         }
         if d.pinned {
-            tags.push("kept permanently (pinned)");
+            tags.push("pinned");
         }
         if !d.booted && !d.staged {
-            tags.push("previous version, kept so you can roll back");
+            tags.push("rollback");
         }
         let mut subtitle = tags.join(" · ");
         if !d.layered_packages.is_empty() {
-            subtitle.push_str(&format!(" · {} added packages", d.layered_packages.len()));
+            subtitle.push_str(&format!(" · {} layered packages", d.layered_packages.len()));
         }
         let size_str = d
             .size
@@ -642,10 +589,7 @@ fn build_deployments_group(
 }
 
 fn build_other_volumes_group(report: &Report, cb: &Callbacks) -> adw::PreferencesGroup {
-    let g = widgets::group(
-        "Other Partitions & Drives",
-        Some("Separate filesystems on this computer. Click one to browse its folders."),
-    );
+    let g = widgets::group("Other Drives", None);
     for v in &report.other_volumes {
         let pct = if v.size > 0 {
             v.used as f64 * 100.0 / v.size as f64
@@ -674,18 +618,10 @@ fn build_other_volumes_group(report: &Report, cb: &Callbacks) -> adw::Preference
 }
 
 fn build_unlock_callout(cb: &Callbacks) -> adw::PreferencesGroup {
-    let g = widgets::group_with_help(
-        "Want Exact Sizes and Snapshots?",
-        Some(
-            "Unlocking asks for your password once for this session so Gigamap can inspect \
-             protected folders, find all btrfs snapshots, and measure how much deleting each \
-             item really frees.",
-        ),
-        Term::ExactSizes,
-    );
+    let g = widgets::group_with_help("Exact Sizes", None, Term::ExactSizes);
     let row = adw::ActionRow::builder()
         .title("Unlock Exact Sizes")
-        .subtitle("Read-only scan as administrator; nothing is changed")
+        .subtitle("Measures protected folders and snapshots. Read-only.")
         .use_markup(false)
         .activatable(true)
         .build();

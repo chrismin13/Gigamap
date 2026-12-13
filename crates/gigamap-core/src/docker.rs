@@ -766,9 +766,7 @@ pub fn suggestions(stores: &[Store]) -> Vec<Suggestion> {
             Suggestion {
                 kind: "docker-dangling-images".into(),
                 title: format!("{n} outdated Docker images"),
-                detail: "Older versions of Docker images, replaced by newer downloads or \
-                         builds and not used by any container. (Same as `docker image prune`.)"
-                    .into(),
+                detail: "Replaced by newer versions, unused.".into(),
                 risk: Risk::Safe,
                 bytes,
                 items,
@@ -778,9 +776,7 @@ pub fn suggestions(stores: &[Store]) -> Vec<Suggestion> {
             Suggestion {
                 kind: "docker-unused-images".into(),
                 title: format!("{n} unused Docker images"),
-                detail: "Docker images are templates containers are created from. No \
-                         container uses these; Docker downloads them again if you need them."
-                    .into(),
+                detail: "Not used by any container.".into(),
                 risk: Risk::Caution,
                 bytes,
                 items,
@@ -793,9 +789,7 @@ pub fn suggestions(stores: &[Store]) -> Vec<Suggestion> {
         out.push(Suggestion {
             kind: "docker-build-cache".into(),
             title: "Docker build cache".into(),
-            detail: "Leftover steps from building Docker images, kept to make the next build \
-                     faster. Builds redo them when needed. (Same as `docker builder prune`.)"
-                .into(),
+            detail: "Rebuilt when needed.".into(),
             risk: Risk::Safe,
             bytes: cache.iter().map(|s| s.build_cache_bytes).sum(),
             items: cache

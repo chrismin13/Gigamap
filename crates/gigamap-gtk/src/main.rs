@@ -205,8 +205,7 @@ fn build(gtk_app: &adw::Application, screenshot: Option<Screenshot>) {
     if let Some(path) = std::env::var_os("GIGAMAP_REPORT_JSON") {
         if app.shot_page() == Some("scanning") {
             app.stack.set_visible_child_name("scanning");
-            app.scanning
-                .set_description(Some("Checked 142,850 files so far"));
+            app.scanning.set_description(Some("142,850 files"));
             capture_later(&app);
             return;
         }
@@ -354,9 +353,9 @@ fn scan(app: &Rc<App>, who: Who) {
     let heading = if elevated {
         "Measuring Exact Sizes…"
     } else if has_report {
-        "Refreshing Disk Usage…"
+        "Refreshing…"
     } else {
-        "Looking at Your Disk…"
+        "Scanning…"
     };
 
     if has_report {
@@ -383,7 +382,7 @@ fn scan(app: &Rc<App>, who: Who) {
         }
         let n = j.progress.load(Relaxed);
         if n > 0 {
-            let msg = format!("Checked {} files so far", widgets::fmt_count(n));
+            let msg = format!("{} files", widgets::fmt_count(n));
             if has_report {
                 a.live_label.set_label(&format!("{heading}  ·  {msg}"));
             } else {
@@ -624,12 +623,12 @@ fn show_shortcuts(parent: &adw::ApplicationWindow) {
         "<Primary>period",
     ));
     nav_sec.add(adw::ShortcutsItem::new("Explore folders", "<Primary>e"));
-    nav_sec.add(adw::ShortcutsItem::new("Review cleanup", "<Primary>k"));
+    nav_sec.add(adw::ShortcutsItem::new("Clean up", "<Primary>k"));
     dialog.add(nav_sec);
 
     let help_sec = adw::ShortcutsSection::new(Some("Help & Navigation"));
     help_sec.add(adw::ShortcutsItem::new("Go back", "<Alt>Left Escape"));
-    help_sec.add(adw::ShortcutsItem::new("What do these terms mean?", "F1"));
+    help_sec.add(adw::ShortcutsItem::new("Glossary", "F1"));
     help_sec.add(adw::ShortcutsItem::new(
         "Keyboard shortcuts",
         "<Primary>question",

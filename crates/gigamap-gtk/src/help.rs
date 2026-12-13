@@ -1,7 +1,5 @@
-//! Plain-English explanations for every advanced term shown in the app.
-//!
-//! Every term has a short explanation for everyday users and an optional
-//! deeper note for power users.
+//! Short definitions for the terms the app uses, with optional technical
+//! detail.
 
 use adw::prelude::*;
 
@@ -58,156 +56,115 @@ impl Term {
     pub fn title(self) -> &'static str {
         match self {
             Term::ExactSizes => "Exact sizes",
-            Term::ExclusiveSize => "“Frees” (exclusive space)",
+            Term::ExclusiveSize => "Frees",
             Term::Snapshot => "Snapshot",
-            Term::Subvolume => "Storage area (subvolume)",
+            Term::Subvolume => "Subvolume",
             Term::Runtime => "Flatpak runtime",
-            Term::Sdk => "Developer kit (SDK)",
+            Term::Sdk => "SDK",
             Term::Pinned => "Pinned",
-            Term::SystemVersion => "System version (deployment)",
+            Term::SystemVersion => "System version",
             Term::LayeredPackages => "Layered packages",
-            Term::Container => "Container / Distrobox / Toolbox",
+            Term::Container => "Container",
             Term::ContainerImage => "Container image",
             Term::DockerVolume => "Docker volume",
             Term::BuildCache => "Build cache",
-            Term::Metadata => "Records of your files (metadata)",
-            Term::Balance => "Disk balance",
+            Term::Metadata => "Metadata",
+            Term::Balance => "Balance",
             Term::SparseDisk => "Sparse disk image",
             Term::ShaderCache => "Shader cache",
             Term::CrashDump => "Crash dump",
-            Term::HardLink => "Shared file (hard link)",
-            Term::TrashVsDelete => "Trash vs. permanent delete",
+            Term::HardLink => "Hard link",
+            Term::TrashVsDelete => "Trash or delete",
             Term::Btrfs => "Btrfs",
         }
     }
 
-    /// Plain explanation for everyday users.
     pub fn summary(self) -> &'static str {
         match self {
             Term::ExactSizes => {
-                "Without your password, Gigamap adds up folder sizes it can open. Unlocking \
-                 exact sizes lets it sample the disk directly so compression, shared files, \
-                 snapshots and protected folders are all counted accurately."
+                "Measured by sampling the disk as root. Counts compression, shared data, \
+                 snapshots and protected folders. Without it, sizes are folder totals."
             }
             Term::ExclusiveSize => {
-                "How much space deleting only this item would actually give back. When data is \
-                 shared with another app, container or snapshot, “frees” is smaller than the total \
-                 size."
+                "Space freed by deleting only this item. Smaller than its size when data is \
+                 shared with other items or snapshots."
             }
             Term::Snapshot => {
-                "A saved copy of how part of your disk looked at one moment, so you can go back \
-                 to it. Snapshots only take space for what has changed since they were taken."
+                "A read-only copy of a subvolume at one point in time. Uses space only for \
+                 data changed since."
             }
             Term::Subvolume => {
-                "Btrfs divides one disk into independent areas called subvolumes (for example, \
-                 one for the system and one for your home folder). They share the same pool of \
-                 free space, and snapshots are subvolumes too."
+                "An independently mountable part of a btrfs filesystem. Subvolumes share free \
+                 space; snapshots are subvolumes."
             }
-            Term::Runtime => {
-                "Shared building blocks (like the GNOME or KDE libraries) that Flatpak apps need \
-                 in order to run. Several apps share one runtime so it is only stored once."
-            }
-            Term::Sdk => {
-                "A Software Development Kit: extra headers and tools used to compile Flatpak apps. \
-                 Normal apps do not need an SDK just to run, even if they list one."
-            }
-            Term::Pinned => {
-                "Marked to be kept permanently so automatic cleanups never remove it. You (or your \
-                 distribution) can pin a system version to keep a known-good fallback, or pin a \
-                 Flatpak runtime."
-            }
+            Term::Runtime => "Libraries shared by Flatpak apps, stored once.",
+            Term::Sdk => "Compilers and headers for building Flatpak apps. Not needed to run them.",
+            Term::Pinned => "Kept until unpinned; automatic cleanup skips it.",
             Term::SystemVersion => {
-                "Atomic Linux keeps complete, read-only copies of the operating system (usually \
-                 the one running now and the previous one). If an update breaks something, you \
-                 can pick the previous version at startup."
+                "A complete read-only OS image (ostree deployment). The previous one is kept \
+                 for rollback and can be chosen at boot."
             }
-            Term::LayeredPackages => {
-                "Extra RPM packages you installed on top of the base atomic system with \
-                 rpm-ostree. They are rebuilt into each new system version when you update."
-            }
-            Term::Container => {
-                "An isolated Linux environment (such as a Distrobox, Toolbox, Podman or Docker \
-                 container) with its own tools and packages, kept separate from the main system."
-            }
+            Term::LayeredPackages => "RPM packages added on top of the base image with rpm-ostree.",
+            Term::Container => "An isolated Linux userspace: Podman, Docker, Distrobox or Toolbox.",
             Term::ContainerImage => {
-                "The read-only base template a container is created from. Multiple containers can \
-                 share the same image layers; an unused image is one no container currently needs."
+                "The read-only layers a container is created from. Layers are shared between \
+                 images."
             }
-            Term::DockerVolume => {
-                "A folder managed by Docker to store a container's data outside the container \
-                 itself, so the data survives when the container is replaced."
-            }
+            Term::DockerVolume => "Persistent container data managed by Docker.",
             Term::BuildCache => {
-                "Temporary layers Docker saves while building images so future builds are faster. \
-                 Clearing it never deletes your containers or finished images."
+                "Layers kept by Docker to speed up builds. Clearing it keeps images and containers."
             }
             Term::Metadata => {
-                "The index btrfs keeps to track file names, folders, timestamps, permissions and \
-                 where every block sits on disk. It is usually stored in two copies (DUP) for \
-                 safety."
+                "Btrfs file records: names, permissions and extent locations. Usually stored \
+                 twice (DUP)."
             }
             Term::Balance => {
-                "A safe btrfs maintenance step that reorganises mostly empty space chunks so \
-                 allocated space can be handed back to the shared pool. It does not delete files."
+                "Rewrites mostly empty btrfs chunks so their space returns to the unallocated \
+                 pool. Deletes nothing."
             }
             Term::SparseDisk => {
-                "A virtual machine disk that appears large to the guest OS (for example 100 GiB) \
-                 but only uses disk space for parts that have actually been written to."
+                "A disk image that only uses space for blocks the guest has written."
             }
-            Term::ShaderCache => {
-                "Pre-compiled graphics shaders that Steam downloads or builds so games don't \
-                 stutter. Clearing them is safe: Steam recreates them the next time you play."
-            }
-            Term::CrashDump => {
-                "A saved memory snapshot written by the system when a program crashes, useful \
-                 only for debugging that crash."
-            }
+            Term::ShaderCache => "Compiled GPU shaders. Steam rebuilds them when needed.",
+            Term::CrashDump => "Memory of a crashed process, saved for debugging.",
             Term::HardLink => {
-                "One file on disk that appears under more than one name or folder. Deleting one \
-                 name frees nothing until every other name pointing to it is gone too."
+                "One file under several names. Space is freed only when every name is deleted."
             }
             Term::TrashVsDelete => {
-                "Personal data (like uninstalled app settings or unused VM disks) is moved to \
-                 your Trash so you can restore it; space is freed when you empty the Trash. \
-                 Caches and logs are deleted right away because they are recreated automatically."
+                "Personal data goes to the Trash and can be restored; space is freed when the \
+                 Trash is emptied. Caches and logs are deleted."
             }
             Term::Btrfs => {
-                "The modern Linux filesystem used by Fedora Silverblue, Kinoite and Bazzite. It \
-                 supports transparent compression, instant snapshots, and sharing identical data \
-                 blocks between files."
+                "Copy-on-write filesystem with compression, snapshots and shared extents."
             }
         }
     }
 
-    /// Extra detail for power users.
     pub fn detail(self) -> Option<&'static str> {
         match self {
             Term::ExactSizes => Some(
-                "Uses btrfs extent sampling (like btdu): picks random physical offsets in data \
-                 chunks and resolves them with LOGICAL_INO to attribute compressed and shared \
-                 extents with a 95% confidence margin.",
+                "Random physical offsets are resolved with LOGICAL_INO (as in btdu); margins \
+                 are 95% confidence.",
             ),
             Term::ExclusiveSize => Some(
-                "Corresponds to extents referenced only by this item or category. Deleting two \
-                 items that share extents can free more than the sum of their individual \
-                 exclusive sizes.",
+                "Extents referenced only by this item. Deleting two items that share extents \
+                 can free more than the sum of their values.",
             ),
             Term::Metadata => Some(
-                "If unallocated disk space hits 0 while metadata fill approaches 100%, btrfs \
-                 returns ENOSPC even when gigabytes of data space look free.",
+                "With no unallocated space and metadata near 100%, btrfs returns ENOSPC even \
+                 when data space is free.",
             ),
             Term::SparseDisk => Some(
-                "Gigamap shows on-disk allocation (st_blocks × 512) alongside apparent file \
-                 length (st_size) and virtual capacity (from the qcow2 header).",
+                "Shown: allocated size (st_blocks × 512), apparent size (st_size) and virtual \
+                 size (qcow2 header).",
             ),
             Term::SystemVersion => Some(
-                "Stored in /sysroot/ostree/repo as content-addressed objects hard-linked into \
-                 /ostree/deploy. Identical files across versions are stored once.",
+                "Objects in /sysroot/ostree/repo are hard-linked into /ostree/deploy; files \
+                 identical across versions are stored once.",
             ),
-            Term::Balance => Some(
-                "Filtered balance (e.g. -dusage=10) only rewrites chunks that are less than 10% \
-                 full, keeping it fast and low-impact.",
-            ),
+            Term::Balance => {
+                Some("Filtered (-dusage=0→5→10→20): only rewrites chunks below that fill.")
+            }
             _ => None,
         }
     }
@@ -257,7 +214,7 @@ pub fn help_button(term: Term) -> gtk::MenuButton {
     let btn = gtk::MenuButton::builder()
         .icon_name("help-about-symbolic")
         .popover(&pop)
-        .tooltip_text(format!("What's this? ({})", term.title()))
+        .tooltip_text(term.title())
         .valign(gtk::Align::Center)
         .build();
     btn.add_css_class("flat");
@@ -275,22 +232,11 @@ pub fn show_glossary(parent: &adw::ApplicationWindow) {
     list_box.set_margin_start(12);
     list_box.set_margin_end(12);
 
-    let intro = gtk::Label::builder()
-        .label(
-            "Plain-English explanations for the storage terms Gigamap uses, plus technical notes \
-             for power users.",
-        )
-        .xalign(0.0)
-        .wrap(true)
-        .build();
-    intro.add_css_class("dim-label");
-    list_box.append(&intro);
-
     let group = adw::PreferencesGroup::new();
     for &term in Term::ALL {
         let mut subtitle = term.summary().to_string();
         if let Some(d) = term.detail() {
-            subtitle.push_str("\n\nDetails: ");
+            subtitle.push_str("\n\n");
             subtitle.push_str(d);
         }
         let row = adw::ActionRow::builder()
@@ -316,7 +262,7 @@ pub fn show_glossary(parent: &adw::ApplicationWindow) {
     tv.set_content(Some(&scroller));
 
     let dialog = adw::Dialog::builder()
-        .title("What Do These Terms Mean?")
+        .title("Glossary")
         .content_width(600)
         .content_height(640)
         .child(&tv)

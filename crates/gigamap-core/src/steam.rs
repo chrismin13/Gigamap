@@ -315,10 +315,8 @@ pub fn steam_running(uid: u32) -> bool {
     })
 }
 
-const SHADER_DETAIL: &str = "Shaders are small programs a game uses to draw its graphics. \
-     Steam keeps them ready-made so games don't stutter. Steam rebuilds or re-downloads \
-     them, so games may stutter or take longer to start the first time afterwards. \
-     Close Steam first.";
+const SHADER_DETAIL: &str = "Rebuilt when needed; games may stutter at first. Close Steam \
+     first.";
 
 pub fn suggestions(r: &SteamReport) -> Vec<Suggestion> {
     let mut items = Vec::new();
@@ -351,7 +349,7 @@ pub fn suggestions(r: &SteamReport) -> Vec<Suggestion> {
     }
     let mut detail = SHADER_DETAIL.to_string();
     if running {
-        detail.push_str(" Steam is running right now.");
+        detail.push_str(" Steam is running.");
     }
     vec![Suggestion {
         kind: "steam-shader-cache".into(),

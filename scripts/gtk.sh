@@ -7,7 +7,8 @@
 #   scripts/gtk.sh               build the app
 #   scripts/gtk.sh check         clippy with warnings as errors
 #   scripts/gtk.sh run [args]    build and run it (the gigamap command it uses
-#                                is built on the host and run there)
+#                                is built on the host and run there, or set
+#                                GIGAMAP_CLI=/path/to/gigamap to override)
 #   scripts/gtk.sh cargo ...     any cargo command
 #   scripts/gtk.sh exec cmd ...  any command in the same environment
 #   scripts/gtk.sh offline cmd ...  same, without network access: the command
@@ -39,7 +40,9 @@ case "${1:-build}" in
     check) set -- cargo clippy -q --no-deps -p gigamap-gtk --all-targets -- -D warnings ;;
     run)
         shift
-        (cd "$root" && cargo build -q -p gigamap-cli)
+        if [ -z "${GIGAMAP_CLI:-}" ]; then
+            (cd "$root" && cargo build -q -p gigamap-cli)
+        fi
         set -- cargo run -p gigamap-gtk -- "$@"
         ;;
     cargo) ;;
@@ -63,6 +66,6 @@ exec flatpak run --no-documents-portal \
     --env=CARGO_HOME="$cargo_home" \
     --env=CARGO_TARGET_DIR="$root/target/sdk" \
     --env=PATH=/usr/lib/sdk/rust-stable/bin:/usr/bin \
-    --env=GIGAMAP_CLI="$root/target/debug/gigamap" \
+    --env=GIGAMAP_CLI="${GIGAMAP_CLI:-$root/target/debug/gigamap}" \
     --cwd="$root" \
     --command="$cmd" org.gnome.Sdk//50 "$@"

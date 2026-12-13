@@ -472,14 +472,13 @@ fn compare_reports(then: &Snapshot, now: &Snapshot, out: &mut Growth) {
     out.folders.truncate(20);
     if then.privileged != now.privileged {
         out.note = Some(
-            "One of the two reports was made with administrator rights (--root) and the other \
-             without, so they saw different folders: some changes may only be that."
+            "Only one report used --root, so some changes may be differences in what was \
+             readable."
                 .into(),
         );
     } else if then.disks.iter().any(|d| d.exact) != now.disks.iter().any(|d| d.exact) {
         out.note = Some(
-            "Only one of the two reports measured exact sizes, so small changes may only be \
-             the difference in measuring."
+            "Only one report has exact sizes, so small changes may be measuring differences."
                 .into(),
         );
     }

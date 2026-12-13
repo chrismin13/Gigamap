@@ -91,8 +91,7 @@ fn put_for(host: &Host, home: &Path, uid: u32, item: &Path) -> Result<Option<Pat
     let relative = relative.strip_prefix(&top).expect("top is an ancestor");
     let (dir, dir_fd) = topdir_trash(&top, uid).with_context(|| {
         format!(
-            "{} is on another disk than your home folder, and that disk has no trash \
-             folder Gigamap can use; nothing was moved",
+            "{} is on another disk with no usable trash folder; nothing was moved",
             item.display()
         )
     })?;

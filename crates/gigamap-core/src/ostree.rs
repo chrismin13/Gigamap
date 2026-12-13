@@ -530,22 +530,18 @@ pub fn check_live_apply_removal(
 fn describe_ref(name: &str, live_stale: bool) -> String {
     if LIVE_REFS.contains(&name) {
         if live_stale {
-            "left over from changes applied without restarting (apply-live) to an earlier \
-             version; rpm-ostree doesn't remove it by itself"
-                .into()
+            "leftover apply-live; not removed automatically".into()
         } else {
-            "changes applied to the running system without restarting (apply-live)".into()
+            "apply-live changes to the running system".into()
         }
     } else if name == PKG_CACHE {
-        "packages you added on top (and what they need), unpacked once so each update \
-         can reuse them; rpm-ostree drops the ones no version uses"
-            .into()
+        "unpacked layered packages, reused by updates".into()
     } else if name.starts_with("ostree/container/image/") {
-        "a downloaded system image that isn't installed".into()
+        "downloaded image, not installed".into()
     } else if let Some((remote, _)) = name.split_once(':') {
-        format!("the latest download from {remote}, kept for the next update")
+        format!("latest download from {remote}")
     } else {
-        "kept by this name in the store".into()
+        "named ref".into()
     }
 }
 
@@ -561,13 +557,9 @@ pub fn findings(storage: &OsStorage) -> Vec<Finding> {
     if stale >= 512 << 20 {
         out.push(Finding {
             severity: Severity::Info,
-            title: format!("{} of old system files kept by a leftover", human(stale)),
-            detail: "At some point, changes were applied to your system without restarting \
-                     (`rpm-ostree apply-live`). rpm-ostree saved those files under a name it \
-                     normally removes later, but this one was left behind, so an old version's \
-                     files stay on disk. Your running system doesn't use them, and removing \
-                     them is safe (`gigamap clean os-live-apply`). (For experts: it's the \
-                     `rpmostree/live-apply` ref in /sysroot/ostree/repo.)"
+            title: format!("{} held by a leftover apply-live ref", human(stale)),
+            detail: "The `rpmostree/live-apply` ref keeps an old version's files. The running \
+                     system doesn't use them; removing it is safe (`gigamap clean os-live-apply`)."
                 .into(),
         });
     }
@@ -654,11 +646,8 @@ pub fn suggestions(deps: &[Deployment], storage: &OsStorage) -> Vec<Suggestion> 
             } else {
                 format!("{} previous system versions", previous.len())
             },
-            detail: "After each update your system keeps the version you had before, so you \
-                     can go back to it (pick it when your computer starts) if the update \
-                     breaks something. Removing it frees space, but until the next update \
-                     there's no way back. Only do this if the current version works well. \
-                     (Same as `rpm-ostree cleanup -r`.)"
+            detail: "Removes the rollback until the next update. Only if the current version \
+                     works."
                 .into(),
             risk: Risk::Caution,
             bytes: prev_main,
@@ -672,12 +661,8 @@ pub fn suggestions(deps: &[Deployment], storage: &OsStorage) -> Vec<Suggestion> 
         let all: Vec<usize> = previous.iter().chain(&pinned).copied().collect();
         out.push(Suggestion {
             kind: "os-pinned".into(),
-            title: format!("{} older system versions kept on purpose", pinned.len()),
-            detail: "These versions are \"pinned\": you (or your system's setup) asked to keep \
-                     them, so updates never remove them. They're a way back to a version you \
-                     trusted. Removing them unpins them first (`ostree admin pin --unpin`), \
-                     then removes all previous versions, including the unpinned one, if any."
-                .into(),
+            title: format!("{} pinned system versions", pinned.len()),
+            detail: "Unpins them, then removes all previous versions.".into(),
             risk: Risk::Caution,
             bytes: storage.frees(&all).0.saturating_sub(prev_main),
             items: pinned.iter().map(|&i| label(i)).collect(),
@@ -695,14 +680,8 @@ pub fn suggestions(deps: &[Deployment], storage: &OsStorage) -> Vec<Suggestion> 
     {
         out.push(Suggestion {
             kind: "os-live-apply".into(),
-            title: "Leftover live-change system files".into(),
-            detail: "At some point, changes were applied to an earlier version of your system \
-                     without restarting (`rpm-ostree apply-live`). rpm-ostree saved those files \
-                     under a name (`rpmostree/live-apply`) it normally drops later, but left it \
-                     behind. Your running system doesn't use them. Removing the leftover \
-                     reference and running `rpm-ostree cleanup -b` frees the space without \
-                     touching any installed system version."
-                .into(),
+            title: "Leftover apply-live files".into(),
+            detail: "Not used by any installed version.".into(),
             risk: Risk::Caution,
             bytes: live.exclusive_bytes,
             items: vec![format!("{LIVE_APPLY_REF} (in {REPO})")],
@@ -713,11 +692,8 @@ pub fn suggestions(deps: &[Deployment], storage: &OsStorage) -> Vec<Suggestion> 
     if storage.update_cache_bytes > 0 {
         out.push(Suggestion {
             kind: "os-update-cache".into(),
-            title: "Saved package lists".into(),
-            detail: "Lists of available packages that rpm-ostree keeps so adding packages and \
-                     checking for updates is faster. They're downloaded again when needed. \
-                     (Same as `rpm-ostree cleanup -m`.)"
-                .into(),
+            title: "rpm-ostree package metadata".into(),
+            detail: "Downloaded again when needed.".into(),
             risk: Risk::Safe,
             bytes: storage.update_cache_bytes,
             items: vec![UPDATE_CACHE.into()],
@@ -752,9 +728,7 @@ pub fn boot_finding_above(
         return None;
     }
     let mut detail = format!(
-        "/boot is a small separate part of your disk ({} in total) that holds the files your \
-         computer needs to start up, like the kernel. Each system version you keep has its own \
-         set there. If it runs out of space, updates fail to install. ",
+        "/boot ({}) holds a kernel per system version. Updates fail when it's full. ",
         human(vol.size)
     );
     let freed = deps
@@ -763,17 +737,17 @@ pub fn boot_finding_above(
         .unwrap_or(0);
     if freed > 0 {
         detail.push_str(&format!(
-            "Removing the previous system version would free {} there \
+            "Removing the previous system version frees {} there \
              (`gigamap clean os-previous`).",
             human(freed)
         ));
     } else if deps.is_some() {
         detail.push_str(
-            "Gigamap found no older system version to remove. Pinned versions (kept on \
-             purpose) also keep their files there; check `gigamap inspect os`.",
+            "No previous version to remove. Pinned versions also keep files there \
+             (`gigamap inspect os`).",
         );
     } else {
-        detail.push_str("Removing old kernels you no longer use makes room.");
+        detail.push_str("Remove unused kernels.");
     }
     Some(Finding {
         severity: Severity::Warning,

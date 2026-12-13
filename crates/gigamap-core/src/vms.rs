@@ -674,13 +674,9 @@ pub fn suggestions(r: &VmReport) -> Vec<Suggestion> {
         .collect();
     vec![Suggestion {
         kind: "vm-unused-images".into(),
-        title: format!("{} virtual machine disks no VM uses", all.len()),
-        detail: "Virtual machines (VMs) are computers simulated inside yours; each keeps its \
-                 hard drive in a big file (a disk image). These images sit in folders only VM \
-                 apps use, but no VM you have set up uses them: often leftovers from deleted \
-                 VMs, or install discs. They may still hold files, so check the list. They go \
-                 to the Trash, so you can restore them; the space is freed once you empty the \
-                 trash."
+        title: format!("{} unused VM disk images", all.len()),
+        detail: "Not attached to any configured VM. They may still hold data. Moved to the \
+                 Trash."
             .into(),
         risk: Risk::Caution,
         bytes: all.iter().map(|i| i.bytes).sum(),

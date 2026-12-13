@@ -131,33 +131,16 @@ impl DevTool {
     /// What cleaning means for this tool, in plain words.
     pub fn detail(self) -> &'static str {
         match self {
-            DevTool::Cargo => {
-                "Source code of Rust libraries that cargo downloaded to build your projects. Cargo downloads them again when a project needs them. Your installed programs (~/.cargo/bin) are kept."
-            }
-            DevTool::Npm => {
-                "JavaScript packages npm keeps so installs are faster. npm downloads them again when needed."
+            DevTool::Cargo => "Downloaded crate sources. ~/.cargo/bin is kept.",
+            DevTool::Npm | DevTool::Bun | DevTool::Pip | DevTool::GoModules => {
+                "Downloaded again when needed."
             }
             DevTool::Pnpm => {
-                "Packages pnpm shares between your projects. With pnpm installed, only packages no project uses anymore are removed (`pnpm store prune`); otherwise the whole store goes and pnpm downloads packages again when needed. Projects already set up keep working."
+                "Runs `pnpm store prune` if pnpm is installed; otherwise removes the whole store."
             }
-            DevTool::Bun => {
-                "JavaScript packages Bun keeps so installs are faster. Bun downloads them again when needed."
-            }
-            DevTool::Pip => {
-                "Python packages pip downloaded or built. pip downloads them again when needed."
-            }
-            DevTool::Uv => {
-                "Python packages and Python versions uv downloaded. uv downloads them again when needed."
-            }
-            DevTool::GoModules => {
-                "Go libraries downloaded to build your projects. Go downloads them again when needed."
-            }
-            DevTool::GoBuild => {
-                "Compiled pieces Go keeps to make builds faster. The next build takes longer."
-            }
-            DevTool::Homebrew => {
-                "Downloaded installers and older versions of tools you installed with brew (`brew cleanup`). The current versions stay installed."
-            }
+            DevTool::Uv => "Packages and Python versions. Downloaded again when needed.",
+            DevTool::GoBuild => "The next build is slower.",
+            DevTool::Homebrew => "Runs `brew cleanup`. Current versions stay installed.",
         }
     }
 }

@@ -27,25 +27,25 @@ pub const CATEGORIES: &[Category] = &[
     Category {
         id: "os",
         name: "Operating system",
-        description: "Your system itself: the OS image, extra packages you added on top, and the previous version kept so you can roll back",
+        description: "OS images, layered packages and rollback versions",
         patterns: &["/sysroot/ostree"],
     },
     Category {
         id: "flatpak",
         name: "Apps",
-        description: "Apps from your software center (Flatpak), plus the shared parts they need to run (runtimes)",
+        description: "Flatpak apps and runtimes",
         patterns: &["/var/lib/flatpak", "~/.local/share/flatpak"],
     },
     Category {
         id: "flatpak-data",
-        name: "App data & settings",
-        description: "Settings, logins and files your apps keep for themselves (in ~/.var/app)",
+        name: "App data",
+        description: "Flatpak app data in ~/.var/app",
         patterns: &["~/.var/app"],
     },
     Category {
         id: "containers",
-        name: "Containers & Distroboxes",
-        description: "Separate Linux environments that run inside your system (Podman, Docker, Distrobox, Toolbox), and the images they're made from",
+        name: "Containers",
+        description: "Podman, Docker, Distrobox and Toolbox containers and images",
         patterns: &[
             "/var/lib/containers",
             "/var/lib/docker",
@@ -57,7 +57,7 @@ pub const CATEGORIES: &[Category] = &[
     Category {
         id: "games",
         name: "Games (Steam)",
-        description: "Steam, your installed games and their caches",
+        description: "Steam, games and their caches",
         patterns: &[
             "~/.local/share/Steam",
             "~/.steam",
@@ -66,14 +66,14 @@ pub const CATEGORIES: &[Category] = &[
     },
     Category {
         id: "android",
-        name: "Android apps (Waydroid)",
-        description: "The Android system and apps used by Waydroid",
+        name: "Waydroid",
+        description: "Waydroid system and apps",
         patterns: &["/var/lib/waydroid", "~/.local/share/waydroid"],
     },
     Category {
         id: "vms",
         name: "Virtual machines",
-        description: "Virtual computers' disks (GNOME Boxes, virt-manager, VirtualBox)",
+        description: "Disk images from GNOME Boxes, virt-manager and VirtualBox",
         patterns: &[
             "/var/lib/libvirt/images",
             "~/VirtualBox VMs",
@@ -85,45 +85,45 @@ pub const CATEGORIES: &[Category] = &[
     Category {
         id: "homebrew",
         name: "Homebrew",
-        description: "Command-line tools installed with brew",
+        description: "Tools installed with brew",
         patterns: &["/home/linuxbrew"],
     },
     Category {
         id: "logs",
-        name: "System logs & crash reports",
-        description: "Records your system keeps of what happened, and copies of crashed programs' memory (crash dumps), for troubleshooting",
+        name: "Logs & crash dumps",
+        description: "Journal, /var/log and crash dumps",
         patterns: &["/var/log", "/var/lib/systemd/coredump"],
     },
     Category {
         id: "caches",
-        name: "Caches & temporary files",
-        description: "Copies apps keep so they load faster; apps recreate them if deleted",
+        name: "Caches",
+        description: "~/.cache, /var/cache and /var/tmp",
         patterns: &["/var/cache", "/var/tmp", "~/.cache"],
     },
     Category {
         id: "trash",
         name: "Trash",
-        description: "Files you deleted that are still in the trash",
+        description: "Deleted files not yet emptied",
         patterns: &["~/.local/share/Trash"],
     },
     Category {
         id: "home",
         name: "Your files",
-        description: "Documents, downloads, pictures and everything else in your home folder",
+        description: "Everything else in your home folder",
         patterns: &["/var/home", "/home", "/var/roothome", "/root"],
     },
     Category {
         id: "snapshots",
-        name: "Snapshots & hidden storage",
-        description: "Saved earlier states of your disk (snapshots) and storage areas that don't appear as normal folders",
+        name: "Snapshots",
+        description: "Btrfs snapshots and unmounted subvolumes",
         // Where snapper's snapshots are visible (also under /var/home); the rest
         // aren't mounted.
         patterns: &["/.snapshots", "/home/.snapshots"],
     },
     Category {
         id: "system",
-        name: "Other system data",
-        description: "Everything else your system stores",
+        name: "Other system files",
+        description: "Everything else",
         patterns: &[],
     },
 ];

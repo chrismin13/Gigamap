@@ -189,7 +189,7 @@ fn page_shell(
 }
 
 /// A card at the top of a page: a big headline, an optional help button and
-/// a plain explanation below.
+/// a short note below (hidden when empty).
 fn hero(headline: &str, text: &str, term: Option<Term>) -> (gtk::Box, gtk::Label, gtk::Label) {
     let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
     card.add_css_class("card");
@@ -203,6 +203,7 @@ fn hero(headline: &str, text: &str, term: Option<Term>) -> (gtk::Box, gtk::Label
     }
     card.append(&top);
     let sub = widgets::label(text, &["dim-label"]);
+    sub.set_visible(!text.is_empty());
     card.append(&sub);
     (card, hl, sub)
 }
@@ -221,8 +222,8 @@ fn risk_pill(risk: Risk) -> gtk::Label {
         Risk::Caution => widgets::pill("Review", "pill-caution"),
     };
     p.set_tooltip_text(Some(match risk {
-        Risk::Safe => "Comes back by itself when needed; nothing personal is lost",
-        Risk::Caution => "Can't be undone, or removes a way back: check what goes first",
+        Risk::Safe => "Recreated automatically when needed",
+        Risk::Caution => "Can't be undone, or removes a rollback",
     }));
     p
 }
@@ -232,7 +233,7 @@ fn admin_icon() -> gtk::Image {
     let i = gtk::Image::from_icon_name("changes-prevent-symbolic");
     i.add_css_class("dim-label");
     i.set_valign(gtk::Align::Center);
-    let text = "System-wide: asks for your administrator password";
+    let text = "Asks for the administrator password";
     i.set_tooltip_text(Some(text));
     i.update_property(&[gtk::accessible::Property::Label(text)]);
     i
@@ -246,9 +247,6 @@ pub fn build_page(report: &Report, ctx: Context) -> adw::NavigationPage {
         let sp = adw::StatusPage::builder()
             .icon_name("checkbox-checked-symbolic")
             .title("Nothing to Clean Up")
-            .description(
-                "Gigamap didn't find any caches, unused runtimes or leftover files worth clearing.",
-            )
             .vexpand(true)
             .build();
         body.append(&sp);
@@ -264,17 +262,14 @@ pub fn build_page(report: &Report, ctx: Context) -> adw::NavigationPage {
         .filter(|s| can_run(s))
         .map(|s| s.bytes)
         .sum();
-    let mut intro = String::from(
-        "Pick what to clear, then check the preview: it lists every file, folder and command \
-         before anything changes. Personal data goes to your Trash; caches and logs are deleted \
-         right away.",
-    );
-    if !report.privileged && report.filesystems.iter().any(|f| f.is_btrfs()) {
-        intro.push_str(" Snapshots are listed once you unlock exact sizes on the overview.");
-    }
+    let intro = if !report.privileged && report.filesystems.iter().any(|f| f.is_btrfs()) {
+        "Unlock exact sizes to list snapshots."
+    } else {
+        ""
+    };
     let (card, _, _) = hero(
-        &format!("Up to {} Could Be Freed", human(total_all)),
-        &intro,
+        &format!("Up to {} Can Be Freed", human(total_all)),
+        intro,
         Some(Term::TrashVsDelete),
     );
     body.append(&card);
@@ -287,7 +282,7 @@ pub fn build_page(report: &Report, ctx: Context) -> adw::NavigationPage {
     bottom.pack_start(&sel_label);
     let preview_btn = gtk::Button::builder()
         .label("Preview…")
-        .tooltip_text("See exactly what would be removed. Nothing changes yet.")
+        .tooltip_text("Lists every file and command. Nothing changes yet.")
         .sensitive(false)
         .build();
     preview_btn.add_css_class("suggested-action");
@@ -320,17 +315,11 @@ pub fn build_page(report: &Report, ctx: Context) -> adw::NavigationPage {
     };
 
     for (risk, title, about) in [
-        (
-            Risk::Safe,
-            "Safe to Clear",
-            "Comes back by itself when needed (rebuilt or downloaded again). Nothing personal is \
-             lost.",
-        ),
+        (Risk::Safe, "Safe to Clear", None),
         (
             Risk::Caution,
             "Review First",
-            "Can't be undone, or removes a way back (an older system version, a snapshot). Open a \
-             row to see what's in it before you choose it.",
+            Some("Can't be undone, or removes a rollback."),
         ),
     ] {
         let list: Vec<&Suggestion> = report
@@ -342,7 +331,7 @@ pub fn build_page(report: &Report, ctx: Context) -> adw::NavigationPage {
             continue;
         }
         let bytes: u64 = list.iter().filter(|s| can_run(s)).map(|s| s.bytes).sum();
-        let g = widgets::group(&format!("{title} · {}", human(bytes)), Some(about));
+        let g = widgets::group(&format!("{title} · {}", human(bytes)), about);
         if risk == Risk::Safe {
             g.set_header_suffix(Some(&select_all_button(&choices, &update)));
         }
@@ -423,10 +412,7 @@ fn suggestion_row(
     let needs_root = runnable.iter().any(|a| a.runner() == Runner::Root);
 
     let detail = if s.kind == "snapshots" {
-        format!(
-            "{} Choose the ones you no longer need below.",
-            snapshots::EXPLAIN
-        )
+        "Choose which to delete.".to_string()
     } else {
         widgets::gui_text(&s.detail)
     };
@@ -456,17 +442,14 @@ fn suggestion_row(
     }
     exp.add_suffix(&right);
 
-    exp.add_row(
-        &adw::ActionRow::builder()
-            .title("How this runs")
-            .subtitle(if needs_root {
-                "System-wide: asks for your administrator password"
-            } else {
-                "Runs as you, no password needed"
-            })
-            .use_markup(false)
-            .build(),
-    );
+    if needs_root {
+        exp.add_row(
+            &adw::ActionRow::builder()
+                .title("Requires administrator password")
+                .use_markup(false)
+                .build(),
+        );
+    }
 
     // Snapshots are chosen one by one; everything else as a whole.
     let mut picks = Vec::new();
@@ -532,10 +515,7 @@ fn suggestion_row(
         if s.items.len() > shown {
             exp.add_row(
                 &adw::ActionRow::builder()
-                    .title(format!(
-                        "…and {} more (all listed in the preview)",
-                        s.items.len() - shown
-                    ))
+                    .title(format!("…and {} more", s.items.len() - shown))
                     .use_markup(false)
                     .build(),
             );
@@ -546,10 +526,7 @@ fn suggestion_row(
         let names = others.join(", ");
         exp.add_row(
             &adw::ActionRow::builder()
-                .title("Not included: other people's files")
-                .subtitle(format!(
-                    "These belong to {names}. They can clean them up from their own account."
-                ))
+                .title(format!("Not included: files of {names}"))
                 .use_markup(false)
                 .build(),
         );
@@ -639,8 +616,8 @@ pub fn push_preview(chosen: Vec<Chosen>, ctx: Context, shot: Option<Shot>) {
 
     body.append(
         &adw::StatusPage::builder()
-            .title("Checking What Would Be Removed…")
-            .description("This is a dry run: nothing is changed.")
+            .title("Planning…")
+            .description("Nothing changes yet.")
             .child(
                 &adw::Spinner::builder()
                     .width_request(32)
@@ -738,22 +715,17 @@ fn fill_preview(
         (0, t) => format!("Moves {} to the Trash", human(t)),
         (n, t) => format!("Frees {} and Moves {} to the Trash", human(n), human(t)),
     };
-    let mut note = String::from(
-        "Worked out from your disk as it is right now. Each action is checked again just \
-         before it runs, so anything that changed in the meantime is handled safely.",
-    );
+    let mut notes = Vec::new();
     if trash > 0 {
-        note.push_str(" Things moved to the Trash can be restored; their space comes back once you empty the Trash.");
+        notes.push("Empty the Trash afterwards to free its space.");
     }
     if needs_root {
-        note.push_str(
-            " System-wide actions (marked with a padlock) ask for your administrator password.",
-        );
+        notes.push("Padlocked actions ask for the administrator password.");
     }
     if dry_run {
-        note.push_str(" Dry run: the next step only pretends, nothing is changed.");
+        notes.push("Dry run: nothing changes.");
     }
-    let (card, hl, _) = hero(&headline, &note, Some(Term::TrashVsDelete));
+    let (card, hl, _) = hero(&headline, &notes.join(" "), Some(Term::TrashVsDelete));
     hl.set_tooltip_text(Some(&format!(
         "Deleted: {}\nTo the Trash: {}",
         widgets::exact_bytes(now),
@@ -762,10 +734,7 @@ fn fill_preview(
     body.append(&card);
 
     if !errors.is_empty() || !empty.is_empty() {
-        let g = widgets::group(
-            "Left Out",
-            Some("These can't be cleaned up right now. Nothing in them will be touched."),
-        );
+        let g = widgets::group("Left Out", None);
         for (title, err) in errors {
             let row = adw::ActionRow::builder()
                 .title(title)
@@ -782,7 +751,7 @@ fn fill_preview(
             g.add(
                 &adw::ActionRow::builder()
                     .title(&p.title)
-                    .subtitle("Already gone: nothing left to remove")
+                    .subtitle("Already gone")
                     .use_markup(false)
                     .build(),
             );
@@ -793,10 +762,7 @@ fn fill_preview(
     if plans.is_empty() {
         return;
     }
-    let g = widgets::group(
-        "Exactly What Happens",
-        Some("Open an action to see every item with its size, and each step in order."),
-    );
+    let g = widgets::group("Steps", None);
     for (i, plan) in plans.iter().enumerate() {
         let row = plan_row(plan);
         row.set_expanded(i == 0 && plans.len() == 1);
@@ -814,20 +780,16 @@ fn plan_size_text(plan: &Plan) -> String {
 }
 
 fn plan_row(plan: &Plan) -> adw::ExpanderRow {
-    let who = match &plan.runner {
-        Runner::Root => "System-wide, asks for your password".to_string(),
-        Runner::User(u) => format!("Runs as {u}"),
-    };
     let steps = plan.steps.len();
     let exp = adw::ExpanderRow::builder()
         .title(&plan.title)
         .subtitle(format!(
-            "{who} · {} item{} · {steps} step{}{}",
+            "{} item{} · {steps} step{}{}",
             plan.items.len(),
             if plan.items.len() == 1 { "" } else { "s" },
             if steps == 1 { "" } else { "s" },
             if plan.trash_bytes > 0 {
-                " · goes to the Trash"
+                " · to Trash"
             } else {
                 ""
             },
@@ -889,15 +851,12 @@ pub fn describe_step(step: &Step) -> (&'static str, String) {
     match step {
         Step::RemoveContents(p) => ("Empty this folder", p.display().to_string()),
         Step::RemoveTree(p) => ("Delete", p.display().to_string()),
-        Step::RemoveReadOnlyTree(p) => ("Delete (write-protected cache)", p.display().to_string()),
-        Step::Run(argv) => ("Run command", argv.join(" ")),
-        Step::RunWithWritableSysroot(argv) => (
-            "Run command (system folder unlocked for this command only)",
-            argv.join(" "),
-        ),
+        Step::RemoveReadOnlyTree(p) => ("Delete (read-only)", p.display().to_string()),
+        Step::Run(argv) => ("Run", argv.join(" ")),
+        Step::RunWithWritableSysroot(argv) => ("Run with writable /sysroot", argv.join(" ")),
         Step::Trash(p) => ("Move to Trash", p.display().to_string()),
         Step::Dedupe { keep, copies } => (
-            "Store identical copies once (nothing is deleted)",
+            "Deduplicate (nothing deleted)",
             format!(
                 "{} ← {}",
                 keep.display(),
@@ -921,10 +880,7 @@ fn confirm_and_apply(button: &gtk::Button, plans: Vec<Plan>, ctx: Context) {
     let names: Vec<String> = risky.iter().map(|p| format!("• {}", p.title)).collect();
     let d = adw::AlertDialog::new(
         Some("Remove for Good?"),
-        Some(&format!(
-            "These can't be brought back afterwards:\n{}",
-            names.join("\n")
-        )),
+        Some(&format!("Can't be undone:\n{}", names.join("\n"))),
     );
     d.add_response("cancel", "Cancel");
     d.add_response("apply", "Clean Up");
@@ -1039,7 +995,7 @@ fn dry_outcome(plan: &Plan) -> Outcome {
 
 fn balance_text(p: &balance::Progress) -> String {
     format!(
-        "Step {} of {}: tidying chunks less than {}% full ({} of {} done) · {} unreserved",
+        "Step {} of {}: chunks under {}% full ({} of {}) · {} unallocated",
         p.step + 1,
         p.steps,
         p.dusage,
@@ -1073,14 +1029,12 @@ fn push_apply(mut plans: Vec<Plan>, ctx: Context, on_shown: Option<Box<dyn FnOnc
     card.append(&status);
     card.append(&bar);
     card.append(&detail);
-    card.append(&widgets::label(
-        if ctx.dry_run {
-            "Dry run: nothing is being changed."
-        } else {
-            "A step that has started always finishes, so nothing is left half done."
-        },
-        &["dim-label", "caption"],
-    ));
+    if ctx.dry_run {
+        card.append(&widgets::label(
+            "Dry run: nothing changes.",
+            &["dim-label", "caption"],
+        ));
+    }
     card.append(&stop_btn);
     body.append(&card);
 
@@ -1109,10 +1063,7 @@ fn push_apply(mut plans: Vec<Plan>, ctx: Context, on_shown: Option<Box<dyn FnOnc
             bar.set_text(Some(&format!("{} of {total}", i + 1)));
             let is_root = plan.runner == Runner::Root;
             if stop.load(Relaxed) {
-                results.push((
-                    plan,
-                    Done::Skipped("You stopped the cleanup before this".into()),
-                ));
+                results.push((plan, Done::Skipped("Stopped before this".into())));
                 continue;
             }
             if let (true, Some(why)) = (is_root, &no_root) {
@@ -1167,8 +1118,7 @@ fn push_apply(mut plans: Vec<Plan>, ctx: Context, on_shown: Option<Box<dyn FnOnc
                         d.present(Some(&ctx.window));
                     }
                     if root_gone {
-                        no_root =
-                            Some("Skipped: needs administrator access, which wasn't given".into());
+                        no_root = Some("Administrator access not given".into());
                     }
                     results.push((plan, Done::Failed(worker_text(&format!("{e:#}")))));
                 }
@@ -1212,18 +1162,14 @@ fn show_results(
     };
     let mut lines = Vec::new();
     if ctx.dry_run {
-        lines.push("Nothing was changed. A real cleanup would do the steps below.".to_string());
+        lines.push("Nothing changed.".to_string());
     }
     if s.estimated > 0 {
-        lines.push(format!(
-            "Expected to free: {} (from the preview).",
-            human(s.estimated)
-        ));
+        lines.push(format!("Expected: {}.", human(s.estimated)));
     }
     if s.trashed > 0 {
         lines.push(format!(
-            "Moved {} to the Trash: you can restore it from Files, and its space comes back once \
-             you empty the Trash.",
+            "{} moved to Trash: empty it to free the space.",
             human(s.trashed)
         ));
     }
@@ -1258,11 +1204,8 @@ fn show_results(
     // Measured: free space before and after, refreshed for a little while
     // since btrfs hands space back in the background.
     let measured = widgets::group(
-        "Space Actually Freed",
-        Some(
-            "Measured on the disk before and after. Btrfs can take up to a minute to hand space \
-             back, and other programs writing at the same time change this too.",
-        ),
+        "Measured Free Space",
+        Some("Btrfs can take up to a minute to release space."),
     );
     let rows = gtk::ListBox::new();
     rows.add_css_class("boxed-list");
@@ -1342,7 +1285,7 @@ fn show_results(
                 let row = adw::ActionRow::builder()
                     .title(name)
                     .subtitle(format!(
-                        "Free before: {} ({})\nFree now: {} ({})",
+                        "Before: {} ({})\nNow: {} ({})",
                         human(*b),
                         widgets::exact_bytes(*b),
                         human(*a),

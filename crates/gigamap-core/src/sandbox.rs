@@ -156,7 +156,7 @@ fn check_chain(program: &Path, chain: &[(PathBuf, Meta)]) -> Result<()> {
         let what = if path == program {
             "it".to_string()
         } else {
-            format!("the folder {}", path.display())
+            format!("its folder {}", path.display())
         };
         let problem = if m.uid != 0 {
             let owner = crate::users::users(&crate::host::Host::default())
@@ -164,9 +164,9 @@ fn check_chain(program: &Path, chain: &[(PathBuf, Meta)]) -> Result<()> {
                 .find(|u| u.uid == m.uid)
                 .map(|u| u.name)
                 .unwrap_or_else(|| format!("user {}", m.uid));
-            format!("{what} belongs to {owner}, not to the system")
+            format!("{what} is owned by {owner}, not root")
         } else if m.mode & 0o022 != 0 {
-            format!("other users can change {what}")
+            format!("{what} is writable by other users")
         } else {
             continue;
         };
@@ -174,21 +174,18 @@ fn check_chain(program: &Path, chain: &[(PathBuf, Meta)]) -> Result<()> {
         // (also when its bundled command runs this check on the host).
         let flatpak_install = program.to_string_lossy().contains("/flatpak/app/");
         let fix = if flatpak_install {
-            "Install Gigamap for all users instead (`flatpak install --system` with \
-             the downloaded .flatpak file or the Gigamap repository), then remove the \
-             copy installed just for you (`flatpak uninstall --user com.chrismin13.Gigamap`)."
+            "Install Gigamap system-wide (`flatpak install --system`) and remove the \
+             per-user copy (`flatpak uninstall --user com.chrismin13.Gigamap`)."
                 .to_string()
         } else {
             format!(
-                "Install it system-wide instead, for example: \
-                 `sudo install -m 755 {} /usr/local/bin/gigamap`.",
+                "Install it system-wide: `sudo install -m 755 {} /usr/local/bin/gigamap`.",
                 program.display()
             )
         };
         return Err(UnsafeToElevate(format!(
-            "For your safety, Gigamap won't ask for your password to run {} as \
-             administrator: {problem}. Any program running as you could swap it out \
-             and take full control of this computer. {fix}",
+            "Won't run {} as administrator: {problem}, so any program could replace \
+             it. {fix}",
             program.display()
         ))
         .into());

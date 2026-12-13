@@ -495,11 +495,10 @@ fn find_readable(host: &Host, fs: &BtrfsFs, all_mounts: &[Mount]) -> SnapshotLis
         }
     }
     let note = if hidden.is_empty() {
-        "Without --root only snapper's snapshots can be found, and their sizes are unknown.".into()
+        "Without --root only snapper snapshots are listed, without sizes.".into()
     } else {
         format!(
-            "Snapper keeps snapshots of {}, but only an administrator can see them. Add --root \
-             to list every snapshot with its size.",
+            "Snapper snapshots of {} are hidden. Add --root to list them with sizes.",
             hidden.join(", ")
         )
     };
@@ -544,9 +543,8 @@ pub fn describe(s: &Snapshot) -> String {
 }
 
 /// Explanation shown wherever snapshots are listed.
-pub const EXPLAIN: &str = "Snapshots are saved copies of how part of your disk looked at one \
-    moment, so you can go back to it. They only take space for what has changed since, so \
-    deleting one frees just the data no other copy holds.";
+pub const EXPLAIN: &str = "Deleting a snapshot frees only the data no other snapshot or file \
+    shares.";
 
 /// "Could be freed" entry for every snapshot that may be deleted.
 pub fn suggestion(filesystems: &[FsReport]) -> Option<Suggestion> {
@@ -573,10 +571,7 @@ pub fn suggestion(filesystems: &[FsReport]) -> Option<Suggestion> {
     (!actions.is_empty()).then(|| Suggestion {
         kind: "snapshots".into(),
         title: format!("{} snapshots", items.len()),
-        detail: format!(
-            "{EXPLAIN} Pick the ones you no longer need by ID: `gigamap clean snapshots <ID>…`. \
-             Snapper and Timeshift also delete old snapshots on their own schedule."
-        ),
+        detail: format!("{EXPLAIN} Choose by ID: `gigamap clean snapshots <ID>…`."),
         risk: Risk::Caution,
         bytes,
         items,

@@ -9,7 +9,7 @@ menu primary_menu {
   }
 
   section {
-    item (_("What Do These Terms Mean?"), "win.glossary")
+    item (_("Glossary"), "win.glossary")
     item (_("Keyboard Shortcuts"), "win.shortcuts")
     item (_("About Gigamap"), "win.about")
   }
@@ -58,7 +58,7 @@ Adw.ApplicationWindow window {
             [end]
             Button unlock {
               label: _("Unlock Exact Sizes");
-              tooltip-text: _("Asks for your password, then shows everything with exact sizes (Ctrl+U)");
+              tooltip-text: _("Measure protected folders and snapshots (Ctrl+U)");
               action-name: "win.unlock";
 
               styles [
@@ -114,7 +114,7 @@ Adw.ApplicationWindow window {
               name: "scanning";
 
               child: Adw.StatusPage scanning {
-                title: _("Looking at Your Disk…");
+                title: _("Scanning…");
 
                 child: Box {
                   orientation: vertical;
@@ -146,10 +146,9 @@ Adw.ApplicationWindow window {
               child: Adw.StatusPage {
                 icon-name: "view-refresh-symbolic";
                 title: _("Scan Stopped");
-                description: _("No disk results yet. Start a scan whenever you're ready.");
 
                 child: Button {
-                  label: _("Scan Disk");
+                  label: _("Scan");
                   action-name: "win.refresh";
                   halign: center;
 
@@ -166,7 +165,7 @@ Adw.ApplicationWindow window {
 
               child: Adw.StatusPage error {
                 icon-name: "dialog-error-symbolic";
-                title: _("Couldn't Look at Your Disk");
+                title: _("Scan Failed");
 
                 child: Button {
                   label: _("Try Again");

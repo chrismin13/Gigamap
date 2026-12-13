@@ -349,7 +349,7 @@ pub fn build_widget(
             let pct = tile.item.bytes as f64 * 100.0 / total as f64;
             let text = if tile.item.dir {
                 format!(
-                    "{}/ — {} ({:.1}%, {} files)\nClick to open folder",
+                    "{}/ — {} ({:.1}%, {} files)",
                     tile.item.name,
                     human(tile.item.bytes),
                     pct,

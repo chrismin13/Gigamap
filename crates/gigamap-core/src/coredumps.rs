@@ -103,12 +103,8 @@ pub fn suggestions(r: &CoreDumpReport) -> Vec<Suggestion> {
     }
     vec![Suggestion {
         kind: "crash-dumps".into(),
-        title: format!("{} crash reports", r.dumps.len()),
-        detail: "When a program crashes, your system saves a snapshot of its memory (a \
-                 \"core dump\") so developers can see what went wrong. They're only needed \
-                 if you're reporting that crash as a bug, and your system deletes them by \
-                 itself after a few days. (See them with `coredumpctl list`.)"
-            .into(),
+        title: format!("{} crash dumps", r.dumps.len()),
+        detail: "Only needed to debug those crashes. See `coredumpctl list`.".into(),
         risk: Risk::Safe,
         bytes: r.bytes(),
         items: r

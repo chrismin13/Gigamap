@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gigamap_core::du::{Entry, Listing};
-use gigamap_core::files::{AccessTimes, FileEntry, FilesOptions, FilesResult};
+use gigamap_core::files::{FileEntry, FilesOptions, FilesResult};
 use gigamap_core::report::human;
 use gtk::glib;
 
@@ -79,12 +79,12 @@ pub fn build_page(
     mode_box.add_css_class("linked");
     let mode_folders = gtk::ToggleButton::builder()
         .label("Folders")
-        .tooltip_text("Treemap and folder sizes")
+        .tooltip_text("Folder sizes")
         .active(true)
         .build();
     let mode_files = gtk::ToggleButton::builder()
         .label("Files")
-        .tooltip_text("Biggest and oldest single files")
+        .tooltip_text("Biggest and oldest files")
         .group(&mode_folders)
         .build();
     mode_box.append(&mode_folders);
@@ -93,12 +93,12 @@ pub fn build_page(
 
     let copy_btn = gtk::Button::builder()
         .icon_name("edit-copy-symbolic")
-        .tooltip_text("Copy Current Path")
+        .tooltip_text("Copy Path")
         .build();
     copy_btn.add_css_class("flat");
     let open_btn = gtk::Button::builder()
         .icon_name("folder-open-symbolic")
-        .tooltip_text("Open Current Folder in Files")
+        .tooltip_text("Open in Files")
         .build();
     open_btn.add_css_class("flat");
 
@@ -129,7 +129,7 @@ pub fn build_page(
         .width_request(18)
         .height_request(18)
         .build();
-    let live_label = widgets::label("Measuring folder…", &["numeric"]);
+    let live_label = widgets::label("Measuring…", &["numeric"]);
     live_label.set_hexpand(true);
     live_label.set_wrap(false);
     live_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -198,7 +198,7 @@ pub fn build_page(
         let st = state.clone();
         copy_btn.connect_clicked(move |b| {
             let p = st.current_path.borrow().display().to_string();
-            widgets::copy_text(b, &st.ctx.toasts, &p, "Folder path copied");
+            widgets::copy_text(b, &st.ctx.toasts, &p, "Path copied");
         });
     }
     {
@@ -329,7 +329,7 @@ fn load_folder(st: &Rc<State>, path: PathBuf) {
     // Show clean loading state if body is empty.
     if st.body.first_child().is_none() {
         let sp = adw::StatusPage::builder()
-            .title("Measuring Folder…")
+            .title("Measuring…")
             .description(path.display().to_string())
             .child(
                 &adw::Spinner::builder()
@@ -363,7 +363,7 @@ fn load_folder(st: &Rc<State>, path: PathBuf) {
         let n = j.progress.load(Relaxed);
         if n > 0 {
             st_t.live_label.set_label(&format!(
-                "Measuring {disp} · checked {} items",
+                "Measuring {disp} · {} items",
                 widgets::fmt_count(n)
             ));
         }
@@ -388,12 +388,12 @@ fn load_folder(st: &Rc<State>, path: PathBuf) {
                 }
             }
             Err(e) if jobs::is_cancelled(&e) => {
-                let t = adw::Toast::new("Folder measurement stopped");
+                let t = adw::Toast::new("Stopped");
                 t.set_timeout(2);
                 st.ctx.toasts.add_toast(t);
             }
             Err(e) => {
-                show_error(&st, &format!("Couldn't measure folder: {e:#}"));
+                show_error(&st, &format!("{e:#}"));
             }
         }
         if let Some(cb) = st.on_ready.borrow_mut().take() {
@@ -407,15 +407,13 @@ fn load_files(st: &Rc<State>, path: PathBuf) {
     let gen_id = st.req_gen.get().wrapping_add(1);
     st.req_gen.set(gen_id);
 
-    st.live_label.set_label(&format!(
-        "Finding biggest & oldest files in {}…",
-        path.display()
-    ));
+    st.live_label
+        .set_label(&format!("Searching {}…", path.display()));
     st.live_bar.set_reveal_child(true);
 
     clear_box(&st.body);
     let sp = adw::StatusPage::builder()
-        .title("Finding Biggest & Oldest Files…")
+        .title("Searching…")
         .description(path.display().to_string())
         .child(
             &adw::Spinner::builder()
@@ -455,7 +453,7 @@ fn load_files(st: &Rc<State>, path: PathBuf) {
         let n = j.progress.load(Relaxed);
         if n > 0 {
             st_t.live_label
-                .set_label(&format!("Checked {} files so far…", widgets::fmt_count(n)));
+                .set_label(&format!("{} files…", widgets::fmt_count(n)));
         }
         glib::ControlFlow::Continue
     });
@@ -478,12 +476,12 @@ fn load_files(st: &Rc<State>, path: PathBuf) {
                 }
             }
             Err(e) if jobs::is_cancelled(&e) => {
-                let t = adw::Toast::new("File search stopped");
+                let t = adw::Toast::new("Stopped");
                 t.set_timeout(2);
                 st.ctx.toasts.add_toast(t);
             }
             Err(e) => {
-                show_error(&st, &format!("Couldn't search files: {e:#}"));
+                show_error(&st, &format!("{e:#}"));
             }
         }
         if let Some(cb) = st.on_ready.borrow_mut().take() {
@@ -501,10 +499,8 @@ fn render_folders(st: &Rc<State>) {
     if !listing.readable {
         let sp = adw::StatusPage::builder()
             .icon_name("system-lock-screen-symbolic")
-            .title("Can't Open This Folder")
-            .description(
-                "Administrator access (Unlock Exact Sizes) is needed to inspect this folder.",
-            )
+            .title("No Access")
+            .description("Unlock exact sizes to open this folder.")
             .build();
         st.body.append(&sp);
         return;
@@ -572,7 +568,7 @@ fn render_folders(st: &Rc<State>) {
 
     let summary = widgets::label(
         &format!(
-            "{} · {} items · measured in {:.1}s",
+            "{} · {} items · {:.1}s",
             human(total_bytes),
             widgets::fmt_count(listing.entries.len() as u64),
             listing.elapsed.as_secs_f64()
@@ -582,10 +578,6 @@ fn render_folders(st: &Rc<State>) {
     controls.append(&summary);
 
     let sort_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let sort_label = widgets::label("Sort by:", &["dim-label", "caption"]);
-    sort_label.set_wrap(false);
-    sort_label.set_valign(gtk::Align::Center);
-    sort_box.append(&sort_label);
 
     let sort_model = gtk::StringList::new(&["Size", "Name", "Files", "Modified"]);
     let sort_dd = gtk::DropDown::builder()
@@ -623,9 +615,9 @@ fn render_folders(st: &Rc<State>) {
             "view-sort-ascending-symbolic"
         })
         .tooltip_text(if st.descending.get() {
-            "Largest / newest first (click to reverse)"
+            "Descending"
         } else {
-            "Smallest / oldest first (click to reverse)"
+            "Ascending"
         })
         .build();
     {
@@ -657,7 +649,7 @@ fn render_folders(st: &Rc<State>) {
         if desc { ord.reverse() } else { ord }
     });
 
-    let g = widgets::group("Contents", None);
+    let g = widgets::group("", None);
     let total_f = total_bytes.max(1) as f64;
 
     for (orig_idx, e) in indexed.into_iter().take(200) {
@@ -666,7 +658,7 @@ fn render_folders(st: &Rc<State>) {
 
         let mut sub_parts = Vec::new();
         if e.mount {
-            sub_parts.push("Separate disk or storage area (click to browse)".to_string());
+            sub_parts.push("Mount point".to_string());
         } else {
             if pct >= 0.1 {
                 sub_parts.push(format!("{pct:.1}%"));
@@ -794,7 +786,7 @@ fn entry_actions_button(
     let btn = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
         .popover(&pop)
-        .tooltip_text("Actions & details")
+        .tooltip_text("More")
         .valign(gtk::Align::Center)
         .build();
     btn.add_css_class("flat");
@@ -809,7 +801,7 @@ fn render_files(st: &Rc<State>) {
 
     let summary = widgets::label(
         &format!(
-            "Checked {} files ({}) in {:.1}s (showing files ≥ 1 MiB).",
+            "{} files · {} · {:.1}s · showing ≥ 1 MiB",
             widgets::fmt_count(res.files),
             human(res.bytes),
             res.elapsed.as_secs_f64()
@@ -824,18 +816,14 @@ fn render_files(st: &Rc<State>) {
     if largest.is_empty() && oldest.is_empty() {
         let sp = adw::StatusPage::builder()
             .icon_name("folder-saved-search-symbolic")
-            .title("No Large Files Found")
-            .description("No single files of 1 MiB or larger were found under this folder.")
+            .title("No Files ≥ 1 MiB")
             .build();
         st.body.append(&sp);
         return;
     }
 
     if !largest.is_empty() {
-        let g = widgets::group(
-            &format!("Biggest Single Files ({})", largest.len()),
-            Some("Largest individual files on disk inside this folder."),
-        );
+        let g = widgets::group(&format!("Biggest Files ({})", largest.len()), None);
         for f in largest {
             g.add(&file_entry_row(st, f));
         }
@@ -843,26 +831,7 @@ fn render_files(st: &Rc<State>) {
     }
 
     if !oldest.is_empty() {
-        let atime = res
-            .areas
-            .first()
-            .map(|a| a.access_times)
-            .unwrap_or(AccessTimes::Daily);
-        let atime_note = match atime {
-            AccessTimes::Exact => {
-                "Last-modified dates shown (this disk also records exact read times)."
-            }
-            AccessTimes::Daily => {
-                "Sorted by oldest change date (skipping placeholder package timestamps before 1990)."
-            }
-            AccessTimes::NotKept => {
-                "Sorted by oldest change date (this disk does not record last-read times)."
-            }
-        };
-        let g = widgets::group(
-            &format!("Oldest Large Files ({})", oldest.len()),
-            Some(atime_note),
-        );
+        let g = widgets::group(&format!("Oldest Files ({})", oldest.len()), None);
         for f in oldest {
             g.add(&file_entry_row(st, f));
         }
@@ -878,7 +847,7 @@ fn file_entry_row(st: &Rc<State>, f: &FileEntry) -> adw::ActionRow {
         .unwrap_or_else(|| f.path.display().to_string());
     let mut sub_parts = vec![f.path.display().to_string()];
     if let Some(d) = widgets::format_date(f.modified) {
-        sub_parts.push(format!("modified {d}"));
+        sub_parts.push(d);
     }
     if f.apparent_bytes > f.bytes + (1 << 20) {
         sub_parts.push(format!("sparse, apparent {}", human(f.apparent_bytes)));
@@ -906,7 +875,7 @@ fn show_error(st: &Rc<State>, msg: &str) {
     clear_box(&st.body);
     let sp = adw::StatusPage::builder()
         .icon_name("dialog-error-symbolic")
-        .title("Couldn't Inspect Folder")
+        .title("Can't Read Folder")
         .description(msg)
         .build();
     st.body.append(&sp);

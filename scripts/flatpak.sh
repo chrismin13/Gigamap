@@ -4,8 +4,10 @@
 #
 #   scripts/flatpak.sh                  build into target/flatpak/repo and
 #                                       write target/flatpak/gigamap.flatpak
-#   scripts/flatpak.sh install [--user|--system]
-#                                       build and install the bundle
+#   scripts/flatpak.sh install [--system|--user]
+#                                       build and install the bundle (defaults
+#                                       to --system so unlocking exact sizes
+#                                       and system cleanups works)
 #
 # The app runs its `gigamap` command on the host, so that's the static musl
 # build (as in the release tarball), made first with the pinned toolchain.
@@ -28,5 +30,10 @@ flatpak build-bundle "$out/repo" "$out/gigamap.flatpak" com.chrismin13.Gigamap s
 echo "$out/gigamap.flatpak"
 
 if [ "${1:-}" = install ]; then
-    flatpak install -y --noninteractive "${2:---user}" --bundle "$out/gigamap.flatpak"
+    scope=${2:---system}
+    if [ "$scope" = --user ]; then
+        flatpak install -y --noninteractive --user --bundle "$out/gigamap.flatpak"
+    else
+        flatpak install -y "$scope" --bundle "$out/gigamap.flatpak"
+    fi
 fi

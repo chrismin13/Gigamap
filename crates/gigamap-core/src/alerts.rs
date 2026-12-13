@@ -343,7 +343,7 @@ pub fn evaluate(settings: &Settings, inputs: &Inputs, state: &mut State, now: u6
         (now.saturating_sub(s.at) < ALMOST_A_DAY).then(|| "already shown today".into())
     };
     let hints = if inputs.hints.is_empty() {
-        " Open Gigamap to see what you can free.".to_string()
+        " Open Gigamap to free space.".to_string()
     } else {
         format!(" You could free {}.", join_or(&inputs.hints))
     };
@@ -408,11 +408,7 @@ pub fn evaluate(settings: &Settings, inputs: &Inputs, state: &mut State, now: u6
                 kind: Kind::Growth,
                 key,
                 title: format!("{} filled up by {} today", capitalize(&name), human(grew)),
-                body: format!(
-                    "{} is left. If you didn't just install or download something big, \
-                     something may be filling it up.{growth_hints}",
-                    human(w.free)
-                ),
+                body: format!("{} left.{growth_hints}", human(w.free)),
                 free: Some(w.free),
                 due: quiet.is_none(),
                 quiet_because: quiet,
@@ -439,9 +435,7 @@ pub fn evaluate(settings: &Settings, inputs: &Inputs, state: &mut State, now: u6
                 kind: Kind::FullRisk,
                 key,
                 title: f.title.clone(),
-                body: "Saving files could fail with \"No space left\". A quick \"balance\" \
-                       fixes it without touching your files. Open Gigamap for details."
-                    .into(),
+                body: "Saving files may fail. Open Gigamap to run a balance.".into(),
                 free: None,
                 due: quiet.is_none(),
                 quiet_because: quiet,
@@ -452,14 +446,12 @@ pub fn evaluate(settings: &Settings, inputs: &Inputs, state: &mut State, now: u6
     if let Some(f) = inputs.boot.as_ref().filter(|_| settings.boot) {
         let key = "boot".to_string();
         let quiet = once_a_day(state, &key);
-        let mut body = "It holds the files your computer starts from; when it's full, system \
-                        updates fail to install."
-            .to_string();
+        let mut body = "System updates fail when it's full.".to_string();
         if let Some(h) = &inputs.boot_hint {
             body.push(' ');
             body.push_str(h);
         } else {
-            body.push_str(" Open Gigamap to make room.");
+            body.push_str(" Open Gigamap to free space.");
         }
         out.push(Alert {
             kind: Kind::Boot,

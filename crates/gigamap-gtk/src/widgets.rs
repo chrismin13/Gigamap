@@ -65,12 +65,30 @@ pub fn category_icon(id: &str) -> &'static str {
     }
 }
 
-/// Rewrite CLI-oriented `--root` wording from `gigamap-core` findings for GUI users.
+/// Rewrite CLI-oriented wording from `gigamap-core` findings for GUI users:
+/// `--root` becomes "Unlock Exact Sizes", and `gigamap …` command hints
+/// (sentences or parentheses) are dropped, since the app has buttons for them.
 pub fn gui_text(s: &str) -> String {
-    s.replace("Add --root to ", "Use “Unlock Exact Sizes” to ")
-        .replace("Add --root for ", "Use “Unlock Exact Sizes” for ")
-        .replace("Without --root ", "Until you unlock exact sizes, ")
-        .replace("with --root", "once exact sizes are unlocked")
+    let s = s
+        .replace("Add --root to ", "Unlock exact sizes to ")
+        .replace("Add --root for ", "Unlock exact sizes for ")
+        .replace("Without --root ", "Until exact sizes are unlocked, ")
+        .replace("with --root", "once exact sizes are unlocked");
+    let mut out = String::with_capacity(s.len());
+    for sentence in s.split_inclusive(". ") {
+        if sentence.contains("`gigamap ") {
+            // "(`gigamap …`)" inside a useful sentence: drop just that part.
+            if let (Some(a), Some(b)) = (sentence.find(" (`gigamap "), sentence.find("`)"))
+                && b > a
+            {
+                out.push_str(&sentence[..a]);
+                out.push_str(&sentence[b + 2..]);
+            }
+            continue;
+        }
+        out.push_str(sentence);
+    }
+    out.trim_end().to_string()
 }
 
 pub fn label(text: &str, classes: &[&str]) -> gtk::Label {
@@ -197,7 +215,7 @@ pub fn segmented_disk_bar(fs: &FsReport) -> gtk::DrawingArea {
         }
         if fs.is_btrfs() && fs.metadata_on_disk >= 1 << 20 {
             segs.push(BarSegment {
-                label: "Records of your files".into(),
+                label: "Metadata".into(),
                 bytes: fs.metadata_on_disk,
                 rgb: category_rgb("metadata"),
             });
@@ -207,9 +225,9 @@ pub fn segmented_disk_bar(fs: &FsReport) -> gtk::DrawingArea {
             let u = b.unaccounted as u64;
             segs.push(BarSegment {
                 label: if fs.sampled.is_some() {
-                    "Deleted, still in use".into()
+                    "Deleted files still open".into()
                 } else {
-                    "Couldn't look into".into()
+                    "Not measured".into()
                 },
                 bytes: u,
                 rgb: (0.60, 0.60, 0.59),
@@ -293,11 +311,7 @@ pub fn segmented_disk_bar(fs: &FsReport) -> gtk::DrawingArea {
             cur += seg_w;
         }
         let pct = free_bytes as f64 * 100.0 / total as f64;
-        tooltip.set_text(Some(&format!(
-            "About {} free ({:.1}%)",
-            human(free_bytes),
-            pct
-        )));
+        tooltip.set_text(Some(&format!("{} free ({:.1}%)", human(free_bytes), pct)));
         true
     });
 

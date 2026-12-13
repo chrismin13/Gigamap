@@ -118,10 +118,8 @@ fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
     if !unpinned.is_empty() {
         out.push(runtime_suggestion(
             "flatpak-unused",
-            format!("{} leftover app runtimes", unpinned.len()),
-            "Runtimes are shared parts that apps need to run. These were left behind when \
-             apps were removed or updated, and nothing uses them anymore. (Same as \
-             `flatpak uninstall --unused`.)",
+            format!("{} unused Flatpak runtimes", unpinned.len()),
+            "No installed app uses them.",
             Risk::Safe,
             &unpinned,
         ));
@@ -130,10 +128,8 @@ fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
     if !pinned.is_empty() {
         out.push(runtime_suggestion(
             "flatpak-pinned-unused",
-            format!("{} app runtimes kept on purpose but unused", pinned.len()),
-            "Runtimes are shared parts that apps need to run. These were installed on \
-             purpose, by you or your system's setup, so Flatpak never removes them by \
-             itself (they're \"pinned\"). None of your apps use them right now.",
+            format!("{} unused pinned Flatpak runtimes", pinned.len()),
+            "Pinned, so Flatpak keeps them. No installed app uses them.",
             Risk::Caution,
             &pinned,
         ));
@@ -142,10 +138,8 @@ fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
     if !sdks.is_empty() {
         out.push(runtime_suggestion(
             "flatpak-sdks",
-            format!("{} developer kits your apps don't need", sdks.len()),
-            "Developer kits (SDKs) are for building apps, not running them. Some apps list \
-             one, so Flatpak keeps it, but your apps work fine without it. Keep them only \
-             if you build Flatpak apps yourself.",
+            format!("{} Flatpak SDKs", sdks.len()),
+            "Only needed to build Flatpak apps.",
             Risk::Caution,
             &sdks,
         ));
@@ -167,15 +161,8 @@ fn flatpak_suggestions(f: &FlatpakReport, out: &mut Vec<Suggestion>) {
         }
         out.push(Suggestion {
             kind: "flatpak-leftover-data".into(),
-            title: format!(
-                "Data from {} apps you've uninstalled",
-                f.leftover_data.len()
-            ),
-            detail: "Settings and files kept by apps that are no longer installed. If you \
-                     reinstalled one, it would pick up where it left off; removing this \
-                     means it would start fresh. It goes to the Trash, so you can restore \
-                     it; the space is freed once you empty the trash."
-                .into(),
+            title: format!("Data of {} uninstalled apps", f.leftover_data.len()),
+            detail: "Reinstalled apps would start fresh. Moved to the Trash.".into(),
             risk: Risk::Caution,
             bytes: f.leftover_data.iter().map(|l| l.bytes).sum(),
             items: f
@@ -223,9 +210,7 @@ fn container_suggestions(c: &ContainersReport, out: &mut Vec<Suggestion>) {
             Suggestion {
                 kind: kind.into(),
                 title: format!("{n} outdated container images"),
-                detail: "Older versions of container images, replaced by newer downloads and not \
-                         used by any container. (Same as `podman image prune`.)"
-                    .into(),
+                detail: "Replaced by newer versions, unused.".into(),
                 risk: Risk::Safe,
                 bytes,
                 items,
@@ -235,10 +220,7 @@ fn container_suggestions(c: &ContainersReport, out: &mut Vec<Suggestion>) {
             Suggestion {
                 kind: kind.into(),
                 title: format!("{n} unused container images"),
-                detail:
-                    "Container images are templates that containers are created from. No container \
-                     uses these; they'd be downloaded again if you need them later."
-                        .into(),
+                detail: "Not used by any container.".into(),
                 risk: Risk::Caution,
                 bytes,
                 items,
@@ -285,9 +267,7 @@ fn folder_suggestions(users: &[User], folders: &[FolderUsage], out: &mut Vec<Sug
     out.push(Suggestion {
         kind: "user-caches".into(),
         title: "App caches".into(),
-        detail: "Copies apps keep so they load faster. Apps recreate them as needed, so some \
-                 may start a little slower the first time afterwards. Close apps first."
-            .into(),
+        detail: "Recreated when needed. Close apps first.".into(),
         risk: Risk::Safe,
         bytes: caches.iter().map(|c| c.1).sum(),
         items: caches.iter().map(|c| c.2.clone()).collect(),
@@ -304,9 +284,7 @@ fn folder_suggestions(users: &[User], folders: &[FolderUsage], out: &mut Vec<Sug
     out.push(Suggestion {
         kind: "empty-trash".into(),
         title: "Trash".into(),
-        detail: "Files you already deleted. Emptying the trash removes them for good, so check \
-                 it doesn't hold anything you still want."
-            .into(),
+        detail: "Permanently deletes its contents.".into(),
         risk: Risk::Caution,
         bytes: trash.iter().map(|c| c.1).sum(),
         items: trash.iter().map(|c| c.2.clone()).collect(),
@@ -325,10 +303,9 @@ fn folder_suggestions(users: &[User], folders: &[FolderUsage], out: &mut Vec<Sug
     {
         out.push(Suggestion {
             kind: "journal-vacuum".into(),
-            title: "Old system logs".into(),
+            title: "Old journal logs".into(),
             detail: format!(
-                "Your system keeps a running log of what happens (the \"journal\"), and it has \
-                 grown to {}. Keeping only the newest 256 MiB is plenty for troubleshooting.",
+                "The journal is {}. Keeps the newest 256 MiB.",
                 crate::report::human(j.bytes)
             ),
             risk: Risk::Safe,

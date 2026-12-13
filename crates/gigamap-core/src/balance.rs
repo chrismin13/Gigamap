@@ -159,17 +159,16 @@ pub(crate) fn plan(
             }
             let back = moved_len.saturating_sub(moved_used.saturating_sub(room));
             if back == 0 {
-                return Ok("Nothing to hand back: no data chunk is under 20% full".into());
+                return Ok("Nothing to balance: no data chunk is under 20% full".into());
             }
             items.push(PlanItem {
-                label: "about this much becomes free for any use (estimate)".into(),
+                label: "returned to unallocated space (estimate)".into(),
                 bytes: raw(back),
             });
         }
         Err(_) => items.push(PlanItem {
             label: format!(
-                "reserved for file contents but empty (add --root to see how much each step \
-                 hands back); {} not reserved yet",
+                "allocated to data but empty (add --root for per-step amounts); {} unallocated",
                 human(t.fs.unallocated())
             ),
             bytes: raw(t.fs.data.total.saturating_sub(t.fs.data.used)),

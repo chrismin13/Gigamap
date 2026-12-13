@@ -57,8 +57,7 @@ pub fn allocation_finding(fs: &BtrfsFs) -> Option<Finding> {
     let empty = reserved_empty(fs);
     let balance_hint = if balance_wanted_fs(fs) {
         format!(
-            " `gigamap clean balance` hands the {} back: it packs mostly-empty space \
-             together, doesn't change your files, and can be stopped at any time.",
+            " A balance returns {} (`gigamap clean balance`).",
             human(empty)
         )
     } else {
@@ -67,23 +66,19 @@ pub fn allocation_finding(fs: &BtrfsFs) -> Option<Finding> {
     let meta_fill = fs.metadata.fill();
     if meta_fill > METADATA_WARN {
         let todo = if balance_hint.is_empty() {
-            " There's little reserved-but-empty space to hand back, so free up space \
-             instead: deleting files makes room in both areas. `gigamap clean` shows \
-             what can go."
+            " A balance won't help much; free space by deleting files instead. \
+             `gigamap clean` lists what can go."
                 .to_string()
         } else {
             balance_hint
         };
         Some(Finding {
             severity: Severity::Warning,
-            title: "Your disk could report \"full\" while it still has free space".into(),
+            title: "Disk may report full with space left".into(),
             detail: format!(
-                "Btrfs reserves space ahead of time in two areas: one for your files' \
-                 contents, and a smaller one for the records that keep track of them \
-                 (metadata). The records area is {:.0}% full and can't grow, because \
-                 all remaining space is already reserved for file contents. If it \
-                 fills up, saving files fails with \"No space left on device\" even \
-                 though {} looks free.{todo}",
+                "Metadata is {:.0}% full and can't grow: all space is allocated to data. \
+                 When it fills, writes fail with \"No space left on device\" even with {} \
+                 free.{todo}",
                 meta_fill * 100.0,
                 human(fs.free_estimate())
             ),
@@ -91,12 +86,10 @@ pub fn allocation_finding(fs: &BtrfsFs) -> Option<Finding> {
     } else {
         Some(Finding {
             severity: Severity::Info,
-            title: "All free space is reserved for file contents".into(),
+            title: "All space is allocated to data".into(),
             detail: format!(
-                "Btrfs has reserved all of your disk for file contents. The {} free is \
-                 fine for saving files, but the records that track them (metadata, \
-                 {:.0}% full) have no room left to grow. Nothing to worry about yet; \
-                 Gigamap warns you if they fill past {:.0}%.{balance_hint}",
+                "{} is free for files, but metadata ({:.0}% full) can't grow. Gigamap \
+                 warns above {:.0}%.{balance_hint}",
                 human(fs.free_estimate()),
                 meta_fill * 100.0,
                 METADATA_WARN * 100.0
@@ -118,8 +111,7 @@ pub fn findings(f: &FsReport, suggestions: &[Suggestion]) -> Vec<Finding> {
             severity: Severity::Info,
             title: format!("{} is {:.0}% full", name(f), fill * 100.0),
             detail: format!(
-                "Only {} is left for new files on this {}. See what's biggest with \
-                 `gigamap files {}`.",
+                "{} left on this {}. See what's biggest with `gigamap files {}`.",
                 human(fs.free_estimate()),
                 f.drive.noun(),
                 f.mount_point.display()
@@ -129,10 +121,10 @@ pub fn findings(f: &FsReport, suggestions: &[Suggestion]) -> Vec<Finding> {
         let mut biggest: Vec<&Suggestion> = suggestions.iter().filter(|s| s.bytes > 0).collect();
         biggest.sort_by(|a, b| b.bytes.cmp(&a.bytes));
         let todo = if biggest.is_empty() {
-            "See what's biggest with `gigamap inspect` and `gigamap files`.".to_string()
+            "See what's biggest with `gigamap files`.".to_string()
         } else {
             format!(
-                "These would free the most: {}. `gigamap clean` lists everything.",
+                "Biggest wins: {}. `gigamap clean` lists everything.",
                 biggest
                     .iter()
                     .take(3)
@@ -150,8 +142,7 @@ pub fn findings(f: &FsReport, suggestions: &[Suggestion]) -> Vec<Finding> {
             severity: Severity::Warning,
             title: format!("{} is {:.0}% full", name(f), fill * 100.0),
             detail: format!(
-                "Only {} is left for new files. When a disk gets this full, saving files \
-                 and installing updates can start to fail{btrfs_note}. {todo}",
+                "{} left. Saving files and installing updates can fail{btrfs_note}. {todo}",
                 human(fs.free_estimate())
             ),
         });
@@ -169,15 +160,9 @@ pub fn balance_suggestion(filesystems: &[FsReport]) -> Option<Suggestion> {
     let want: Vec<&FsReport> = filesystems.iter().filter(|f| balance_wanted(f)).collect();
     (!want.is_empty()).then(|| Suggestion {
         kind: "balance".into(),
-        title: "Hand back empty reserved space (balance)".into(),
-        detail: "Btrfs reserves disk space in large pieces (chunks, usually 1 GiB) for either \
-                 file contents or the records that track files (metadata). All of the disk is \
-                 reserved, much of it for file contents that are gone, so the records have no \
-                 room to grow; when they fill up, saving fails even though space looks free. \
-                 A balance moves what's left in mostly-empty chunks into others and hands the \
-                 emptied ones back. Your files don't change and nothing is deleted. It runs in \
-                 steps, emptiest chunks first, may take a few minutes and can be stopped at any \
-                 point without losing anything."
+        title: "Balance the disk".into(),
+        detail: "Returns empty data chunks to unallocated space so metadata can grow. Deletes \
+                 nothing; takes a few minutes and can be stopped."
             .into(),
         risk: Risk::Safe,
         bytes: 0,
@@ -185,7 +170,7 @@ pub fn balance_suggestion(filesystems: &[FsReport]) -> Option<Suggestion> {
             .iter()
             .map(|f| {
                 format!(
-                    "{}: {} reserved for file contents but empty, {} not reserved",
+                    "{}: {} allocated but empty, {} unallocated",
                     name(f),
                     human(reserved_empty(&f.fs)),
                     human(f.fs.unallocated())
@@ -291,7 +276,7 @@ mod tests {
         let got = findings(&f, &[]);
         assert_eq!(got.len(), 1);
         assert!(matches!(got[0].severity, Severity::Warning));
-        assert!(got[0].title.contains("could report \"full\""));
+        assert!(got[0].title.contains("may report full"));
         assert!(got[0].detail.contains("gigamap clean balance"));
 
         let bal = balance_suggestion(&[f]).expect("balance should be suggested");

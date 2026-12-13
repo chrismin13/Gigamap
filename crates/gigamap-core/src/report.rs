@@ -481,17 +481,16 @@ fn plain_findings(fs: &BtrfsFs, breakdown: Option<&Breakdown>, privileged: bool)
     {
         out.push(Finding {
             severity: Severity::Info,
-            title: format!("{} couldn't be looked into", human(b.unaccounted as u64)),
-            detail: "The disk holds more than Gigamap could see, probably in folders only \
-                     an administrator can open (plus filesystem overhead). Add --root to see everything."
+            title: format!("{} not measured", human(b.unaccounted as u64)),
+            detail: "Likely protected folders and filesystem overhead. Add --root to measure it."
                 .into(),
         });
     }
     if b.unreadable_dirs > 0 && !privileged {
         out.push(Finding {
             severity: Severity::Info,
-            title: format!("{} folders need administrator access", b.unreadable_dirs),
-            detail: "Their size isn't counted above. Add --root to include them.".into(),
+            title: format!("{} folders not readable", b.unreadable_dirs),
+            detail: "Not counted. Add --root to include them.".into(),
         });
     }
     out
@@ -557,14 +556,11 @@ fn findings(
             out.push(Finding {
                 severity: Severity::Info,
                 title: format!(
-                    "{} is hidden in {} snapshots or storage areas",
+                    "{} in {} snapshots or unmounted subvolumes",
                     human(hidden.iter().map(|v| v.exclusive_bytes).sum()),
                     hidden.len()
                 ),
-                detail: "Snapshots are saved copies of how your disk looked at some point, \
-                         and btrfs can have other storage areas (subvolumes) that don't show \
-                         up as folders. Your file manager can't see this data, but it takes \
-                         space. Deleting snapshots you no longer need frees it."
+                detail: "Not visible in a file manager. Delete unneeded snapshots to free it."
                     .into(),
             });
         }
@@ -574,36 +570,29 @@ fn findings(
         let used = fs.data.disk_used.max(1) as f64;
         if b.unaccounted > 0 && b.unaccounted as f64 / used > 0.05 {
             let why = if privileged {
-                "most likely snapshots or hidden storage areas"
+                "Likely snapshots or unmounted subvolumes"
             } else {
-                "probably folders only an administrator can open, or snapshots"
+                "Likely protected folders or snapshots"
             };
             out.push(Finding {
                 severity: Severity::Info,
-                title: format!("{} couldn't be looked into", human(b.unaccounted as u64)),
-                detail: format!(
-                    "The disk holds more than Gigamap could see ({why}). Add --root to \
-                     see everything."
-                ),
+                title: format!("{} not measured", human(b.unaccounted as u64)),
+                detail: format!("{why}. Add --root to measure it."),
             });
         } else if b.unaccounted < 0 && (-b.unaccounted) as f64 / used > 0.05 {
             out.push(Finding {
                 severity: Severity::Info,
-                title: format!(
-                    "Sizes above add up to {} too much",
-                    human((-b.unaccounted) as u64)
-                ),
-                detail: "Btrfs can store a file once even when it appears in several places, \
-                         and it compresses some files, so adding up folder sizes overcounts. \
-                         Add --root for exact sizes."
+                title: format!("Sizes overcounted by {}", human((-b.unaccounted) as u64)),
+                detail: "Shared and compressed data is counted more than once. Add --root \
+                         for exact sizes."
                     .into(),
             });
         }
         if b.unreadable_dirs > 0 && !privileged {
             out.push(Finding {
                 severity: Severity::Info,
-                title: format!("{} folders need administrator access", b.unreadable_dirs),
-                detail: "Their size isn't counted above. Add --root to include them.".into(),
+                title: format!("{} folders not readable", b.unreadable_dirs),
+                detail: "Not counted. Add --root to include them.".into(),
             });
         }
     }

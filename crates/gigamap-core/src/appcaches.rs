@@ -326,11 +326,7 @@ pub fn suggestions(r: &AppCachesReport) -> Vec<Suggestion> {
         .filter(|c| c.running)
         .map(|c| c.name.as_str())
         .collect();
-    let mut detail = "Web browsers keep copies of pages, pictures and videos you've seen so \
-                      they load faster next time. Clearing them is safe: you stay logged in \
-                      and keep your history, bookmarks and passwords; pages just load a bit \
-                      slower at first."
-        .to_string();
+    let mut detail = "Keeps logins, history, bookmarks and passwords.".to_string();
     if !open.is_empty() {
         detail.push_str(&format!(" Close {} first.", open.join(", ")));
     }
