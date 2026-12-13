@@ -4,6 +4,7 @@ use std::path::Path;
 
 use adw::prelude::*;
 use gigamap_core::report::{FsReport, human};
+use gigamap_core::sandbox;
 use gigamap_core::snapshots::format_time;
 use gtk::{gdk, gio};
 
@@ -368,18 +369,54 @@ pub fn copy_text(
     toasts.add_toast(t);
 }
 
-/// Open a folder or file in the user's file manager (works inside Flatpak via portal).
+/// Open a folder or file in the user's file manager.
+///
+/// Inside the Flatpak the sandbox can't see the path, so the file launcher
+/// portal can't be given it; it is opened on the host with `xdg-open` instead.
 pub fn open_in_files(window: &adw::ApplicationWindow, toasts: &adw::ToastOverlay, path: &Path) {
-    let file = gio::File::for_path(path);
-    let launcher = gtk::FileLauncher::new(Some(&file));
     let toasts = toasts.clone();
     let display = path.display().to_string();
-    let w = window.clone();
-    launcher.launch(Some(&w), gio::Cancellable::NONE, move |res| {
+    let fail = move |e: &dyn std::fmt::Display| {
+        let t = adw::Toast::new(&format!("Couldn't open {display}: {e}"));
+        t.set_timeout(4);
+        toasts.add_toast(t);
+    };
+    if sandbox::in_flatpak() {
+        let argv = [
+            std::ffi::OsStr::new("flatpak-spawn"),
+            "--host".as_ref(),
+            "xdg-open".as_ref(),
+            path.as_os_str(),
+        ];
+        let proc = gio::Subprocess::newv(
+            &argv,
+            gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_PIPE,
+        );
+        match proc {
+            Ok(proc) => proc.communicate_utf8_async(None, gio::Cancellable::NONE, {
+                let proc = proc.clone();
+                move |res| match res {
+                    Ok((_, err)) if !proc.is_successful() => {
+                        let msg = err.map(|e| e.trim().to_string()).unwrap_or_default();
+                        if msg.is_empty() {
+                            fail(&format!("xdg-open exited with {}", proc.exit_status()));
+                        } else {
+                            fail(&msg);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => fail(&e),
+                }
+            }),
+            Err(e) => fail(&e),
+        }
+        return;
+    }
+    let file = gio::File::for_path(path);
+    let launcher = gtk::FileLauncher::new(Some(&file));
+    launcher.launch(Some(window), gio::Cancellable::NONE, move |res| {
         if let Err(e) = res {
-            let t = adw::Toast::new(&format!("Couldn't open {display}: {e}"));
-            t.set_timeout(4);
-            toasts.add_toast(t);
+            fail(&e);
         }
     });
 }
