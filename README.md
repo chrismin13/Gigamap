@@ -6,6 +6,16 @@ On these systems `df` and `du` miss a lot: snapshots, OS versions, Flatpak runti
 
 Early development — see [ROADMAP.md](ROADMAP.md).
 
+## Install
+
+See [gigamap.chrismin13.com](https://gigamap.chrismin13.com):
+
+```sh
+flatpak install --system https://gigamap.chrismin13.com/com.chrismin13.Gigamap.flatpakref
+```
+
+The website and its Flatpak repository are built by `release.yml` on each `v*` tag (`pages/index.html`, `data/screenshots/`, `scripts/flatpak-repo.sh`); run the workflow by hand to update only the website.
+
 ## Run the app
 
 ### Build and install as a Flatpak (recommended — includes exact sizes & system cleanups)

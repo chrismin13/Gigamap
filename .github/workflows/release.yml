@@ -1,11 +1,20 @@
 name: Release
 
+# A `v*` tag publishes a GitHub Release (CLI tarball, Flatpak bundle) and the
+# website with the Flatpak repository. Running it by hand only rebuilds the
+# website from the current branch.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
 
 env:
   CARGO_TERM_COLOR: always
+  SITE_DOMAIN: gigamap.chrismin13.com
 
 permissions:
   contents: write
@@ -15,6 +24,7 @@ permissions:
 jobs:
   cli:
     name: static CLI
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -63,7 +73,7 @@ jobs:
           gh release upload --clobber --repo "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$name" "$name.sha256"
 
   flatpak-pages:
-    name: publish Flatpak repo to GitHub Pages
+    name: publish the website and Flatpak repo to GitHub Pages
     needs: [flatpak]
     runs-on: ubuntu-latest
     environment:
@@ -75,10 +85,9 @@ jobs:
         with:
           name: gigamap-flatpak
       - uses: actions/configure-pages@v5
-        id: pages
       - name: Install flatpak and ostree
         run: sudo apt-get update && sudo apt-get install -y flatpak ostree
-      - name: Build Flatpak repository
+      - name: Build the website and Flatpak repository
         env:
           FLATPAK_GPG_KEY: ${{ secrets.FLATPAK_GPG_KEY }}
         run: |
@@ -88,7 +97,8 @@ jobs:
             printf '%s' "$FLATPAK_GPG_KEY" | base64 -d | gpg --homedir "$FLATPAK_GPG_HOMEDIR" --batch --import
             export FLATPAK_GPG_KEY_ID=$(gpg --homedir "$FLATPAK_GPG_HOMEDIR" --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')
           fi
-          scripts/flatpak-repo.sh gigamap.flatpak _site "${{ steps.pages.outputs.base_url }}"
+          scripts/flatpak-repo.sh gigamap.flatpak _site "https://$SITE_DOMAIN"
+          printf '%s\n' "$SITE_DOMAIN" >_site/CNAME
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

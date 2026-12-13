@@ -36,7 +36,7 @@
 
   <launchable type="desktop-id">com.chrismin13.Gigamap.desktop</launchable>
 
-  <url type="homepage">https://github.com/chrismin13/Gigamap</url>
+  <url type="homepage">https://gigamap.chrismin13.com</url>
   <url type="bugtracker">https://github.com/chrismin13/Gigamap/issues</url>
   <url type="vcs-browser">https://github.com/chrismin13/Gigamap</url>
 
@@ -48,11 +48,35 @@
   <screenshots>
     <screenshot type="default">
       <caption>Disk usage breakdown and cleanup overview</caption>
-      <image type="source" width="1000" height="720">https://raw.githubusercontent.com/chrismin13/Gigamap/main/data/screenshots/overview.png</image>
+      <image type="source" width="1000" height="720">https://gigamap.chrismin13.com/screenshots/overview.png</image>
     </screenshot>
     <screenshot environment="gnome:dark">
-      <caption>Disk usage breakdown in dark mode</caption>
-      <image type="source" width="1000" height="720">https://raw.githubusercontent.com/chrismin13/Gigamap/main/data/screenshots/overview-dark.png</image>
+      <caption>Disk usage breakdown and cleanup overview</caption>
+      <image type="source" width="1000" height="720">https://gigamap.chrismin13.com/screenshots/overview-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Folder explorer</caption>
+      <image type="source" width="1000" height="720">https://gigamap.chrismin13.com/screenshots/explorer.png</image>
+    </screenshot>
+    <screenshot environment="gnome:dark">
+      <caption>Folder explorer</caption>
+      <image type="source" width="1000" height="720">https://gigamap.chrismin13.com/screenshots/explorer-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Clean up</caption>
+      <image type="source" width="1000" height="720">https://gigamap.chrismin13.com/screenshots/cleanup.png</image>
+    </screenshot>
+    <screenshot environment="gnome:dark">
+      <caption>Clean up</caption>
+      <image type="source" width="1000" height="720">https://gigamap.chrismin13.com/screenshots/cleanup-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Flatpak apps and runtimes</caption>
+      <image type="source" width="1000" height="720">https://gigamap.chrismin13.com/screenshots/apps.png</image>
+    </screenshot>
+    <screenshot environment="gnome:dark">
+      <caption>Flatpak apps and runtimes</caption>
+      <image type="source" width="1000" height="720">https://gigamap.chrismin13.com/screenshots/apps-dark.png</image>
     </screenshot>
   </screenshots>
 
