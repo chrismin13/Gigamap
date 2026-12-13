@@ -109,6 +109,11 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="0.1.2" date="2026-12-13">
+      <description>
+        <p>Move files and folders to the Trash or delete them permanently from the folder explorer, with right-click menus and Delete and Shift+Delete.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-13">
       <description>
         <p>Open in Files works in the Flatpak.</p>
