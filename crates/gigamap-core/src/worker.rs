@@ -12,7 +12,8 @@
 //!
 //! The app also runs an unprivileged worker (as the user, on the host, also
 //! from inside a Flatpak) for everything that doesn't need root: the same
-//! requests, and cleanups of the user's own files.
+//! requests, cleanups of the user's own files, and moving a file the user
+//! picked to the trash and back (refused as root).
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -32,9 +33,10 @@ use crate::host::Host;
 use crate::report::{self, Report, ReportOptions};
 use crate::sample::SampleOptions;
 use crate::sandbox;
+use crate::trash::{self, Trashed};
 
 /// Bump when requests or responses change incompatibly.
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -55,6 +57,11 @@ pub enum Request {
     /// One folder's contents with sizes (host path). Read-only: only
     /// names, sizes and dates come back.
     ListFolder { path: PathBuf },
+    /// Move one file or folder the user picked to their trash (see
+    /// [`trash::put_item`]). Only as the user: a root worker refuses.
+    Trash { path: PathBuf },
+    /// Put back what `Trash` moved. Only as the user.
+    Restore { item: Trashed },
     /// Stop what's running: for a report, file search or folder listing, the
     /// worker exits at once; for a running balance, it cancels safely after
     /// the current chunk and replies with `Applied`. Ignored otherwise.
@@ -89,6 +96,10 @@ pub enum Response {
     Folder {
         listing: Box<Listing>,
     },
+    Trashed {
+        item: Trashed,
+    },
+    Restored,
     /// Sent while a balance runs, before its `Applied` reply.
     Balance {
         progress: balance::Progress,
@@ -184,7 +195,7 @@ pub fn serve(input: impl BufRead + Send, output: impl Write + Send) -> Result<()
                     balance_cancel.store(false, Ordering::Release);
                     BALANCING
                 }
-                Request::Apply { .. } => CHANGING,
+                Request::Apply { .. } | Request::Trash { .. } | Request::Restore { .. } => CHANGING,
                 _ => CANCELLABLE,
             };
             state.store(next_state, Ordering::Release);
@@ -315,6 +326,17 @@ fn handle(
                 }
             }
         }
+        Request::Trash { .. } | Request::Restore { .. } if as_root => error(anyhow::anyhow!(
+            "the worker only applies system-wide actions; run this one as the user"
+        )),
+        Request::Trash { path } => match trash::put_item(&Host::default(), &path) {
+            Ok(item) => Response::Trashed { item },
+            Err(e) => error(e),
+        },
+        Request::Restore { item } => match trash::restore(&Host::default(), &item) {
+            Ok(()) => Response::Restored,
+            Err(e) => error(e),
+        },
         Request::Report { scan, sample_secs } => {
             let opts = ReportOptions {
                 scan,
@@ -520,6 +542,29 @@ impl Worker {
                 Response::Error { message } => bail!("worker: {message}"),
                 other => bail!("unexpected reply from worker: {other:?}"),
             }
+        }
+    }
+
+    /// Move one file or folder to the trash, as the user (see
+    /// [`trash::put_item`]).
+    pub fn trash(&mut self, path: &Path) -> Result<Trashed> {
+        self.send(&Request::Trash {
+            path: path.to_path_buf(),
+        })?;
+        match self.recv()? {
+            Response::Trashed { item } => Ok(item),
+            Response::Error { message } => bail!("{message}"),
+            other => bail!("unexpected reply from worker: {other:?}"),
+        }
+    }
+
+    /// Put back what [`Worker::trash`] moved.
+    pub fn restore(&mut self, item: &Trashed) -> Result<()> {
+        self.send(&Request::Restore { item: item.clone() })?;
+        match self.recv()? {
+            Response::Restored => Ok(()),
+            Response::Error { message } => bail!("{message}"),
+            other => bail!("unexpected reply from worker: {other:?}"),
         }
     }
 
