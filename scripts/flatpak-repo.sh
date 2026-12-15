@@ -34,9 +34,12 @@ fi
 
 # shellcheck disable=SC2086
 flatpak build-import-bundle --update-appstream $gpg_args "$out/repo" "$bundle"
+# No summary index: installs from GitHub Pages fail with "Need more input"
+# when flatpak gunzips summaries/*.gz; without summary.idx it reads the plain
+# summary instead.
 # shellcheck disable=SC2086
-flatpak build-update-repo --generate-static-deltas --title=Gigamap --default-branch=stable \
-    $gpg_args "$out/repo"
+flatpak build-update-repo --no-summary-index --generate-static-deltas --title=Gigamap \
+    --default-branch=stable $gpg_args "$out/repo"
 
 cp "$root/data/icons/hicolor/scalable/apps/com.chrismin13.Gigamap.svg" "$out/icon.svg"
 cp -r "$root/data/screenshots" "$out/screenshots"
