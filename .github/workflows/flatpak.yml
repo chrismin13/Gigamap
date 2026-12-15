@@ -37,6 +37,11 @@ jobs:
         -v /usr/share/dotnet:/host-rm/dotnet
         -v /usr/local/lib/android:/host-rm/android
         -v /opt/hostedtoolcache:/host-rm/toolcache
+      # Updating the image's SDK renames its folders, which Docker's overlay
+      # refuses on some runners ("Invalid cross-device link"). Docker fills
+      # this volume from the image, so the renames happen on a plain disk.
+      volumes:
+        - /var/lib/flatpak
     steps:
       - name: Free disk space
         run: |
