@@ -34,37 +34,54 @@ use crate::report::{self, Report, ReportOptions};
 use crate::sample::SampleOptions;
 use crate::sandbox;
 use crate::trash::{self, Trashed};
+use crate::volumes::{self, ScanTarget};
 
 /// Bump when requests or responses change incompatibly.
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    Drives,
     /// Build a full report. `sample_secs` of `None` skips exact measurement.
     Report {
         scan: bool,
         sample_secs: Option<f64>,
+        selection: Option<Vec<ScanTarget>>,
     },
     /// Dry run: what the action would do right now.
-    Plan { action: Action },
+    Plan {
+        action: Action,
+    },
     /// Re-plan and carry out a system-wide (root) action. Actions on a
     /// user's files are refused here; the app runs those as the user.
-    Apply { action: Action },
+    Apply {
+        action: Action,
+    },
     /// Biggest and oldest files. Read-only: only names, sizes and dates
     /// come back.
-    Files { options: FilesOptions },
+    Files {
+        options: FilesOptions,
+    },
     /// One folder's contents with sizes (host path). Read-only: only
     /// names, sizes and dates come back.
-    ListFolder { path: PathBuf },
+    ListFolder {
+        path: PathBuf,
+    },
     /// Move one file or folder the user picked to their trash (see
     /// [`trash::put_item`]). Only as the user: a root worker refuses.
-    Trash { path: PathBuf },
+    Trash {
+        path: PathBuf,
+    },
     /// Put back what `Trash` moved. Only as the user.
-    Restore { item: Trashed },
+    Restore {
+        item: Trashed,
+    },
     /// Delete one file or folder the user picked for good (see
     /// [`trash::delete_item`]). Only as the user.
-    Delete { path: PathBuf },
+    Delete {
+        path: PathBuf,
+    },
     /// Stop what's running: for a report, file search or folder listing, the
     /// worker exits at once; for a running balance, it cancels safely after
     /// the current chunk and replies with `Applied`. Ignored otherwise.
@@ -83,6 +100,9 @@ pub enum Response {
     /// Sent periodically while a request runs.
     Progress {
         files: u64,
+    },
+    Drives {
+        targets: Vec<ScanTarget>,
     },
     Report {
         report: Box<Report>,
@@ -350,7 +370,17 @@ fn handle(
             Ok(()) => Response::Deleted,
             Err(e) => error(e),
         },
-        Request::Report { scan, sample_secs } => {
+        Request::Drives => match crate::mounts::read_mounts() {
+            Ok(mounts) => Response::Drives {
+                targets: volumes::scan_targets(&mounts),
+            },
+            Err(e) => error(e),
+        },
+        Request::Report {
+            scan,
+            sample_secs,
+            selection,
+        } => {
             let opts = ReportOptions {
                 scan,
                 sample: sample_secs.filter(|s| *s > 0.0).map(|s| SampleOptions {
@@ -358,7 +388,15 @@ fn handle(
                     ..Default::default()
                 }),
             };
-            match with_progress(send, |p| report::build(&Host::default(), opts, p)) {
+            match with_progress(send, |p| {
+                report::build_selected(
+                    &Host::default(),
+                    opts,
+                    p,
+                    crate::mounts::read_mounts()?,
+                    selection.as_deref(),
+                )
+            }) {
                 Ok(report) => {
                     // The app's own reports, as the user, go into their
                     // history too (the CLI records the ones it gets).
@@ -501,15 +539,38 @@ impl Worker {
         serde_json::from_str(&line).context("malformed message from worker")
     }
 
+    pub fn drives(&mut self) -> Result<Vec<ScanTarget>> {
+        self.send(&Request::Drives)?;
+        match self.recv()? {
+            Response::Drives { targets } => Ok(targets),
+            Response::Error { message } => bail!("worker: {message}"),
+            other => bail!("unexpected reply from worker: {other:?}"),
+        }
+    }
+
     /// Build a report in the worker, calling `on_progress` with the number of
     /// files scanned so far.
     pub fn report(
         &mut self,
         scan: bool,
         sample_secs: Option<f64>,
+        on_progress: impl FnMut(u64),
+    ) -> Result<Report> {
+        self.report_selected(scan, sample_secs, None, on_progress)
+    }
+
+    pub fn report_selected(
+        &mut self,
+        scan: bool,
+        sample_secs: Option<f64>,
+        selection: Option<Vec<ScanTarget>>,
         mut on_progress: impl FnMut(u64),
     ) -> Result<Report> {
-        self.send(&Request::Report { scan, sample_secs })?;
+        self.send(&Request::Report {
+            scan,
+            sample_secs,
+            selection,
+        })?;
         loop {
             match self.recv()? {
                 Response::Progress { files } => on_progress(files),

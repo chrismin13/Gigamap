@@ -188,6 +188,45 @@ pub fn extra_drives(host: &Host, all_mounts: &[Mount], users: &[User]) -> Vec<Pl
     out
 }
 
+/// A scan choice from mountinfo alone. Listing drives must not open them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanTarget {
+    pub dev: (u32, u32),
+    pub source: String,
+    pub mount_point: PathBuf,
+    pub fs_type: String,
+}
+
+pub fn scan_targets(mounts: &[Mount]) -> Vec<ScanTarget> {
+    let mut groups = std::collections::BTreeMap::new();
+    for m in mounts {
+        if m.fs_type == "btrfs"
+            || (mounts::holds_files(m)
+                && !NETWORK_FS.contains(&m.fs_type.as_str())
+                && !is_boot_partition(m)
+                && m.source != "composefs"
+                && (is_physical(&m.source)
+                    || matches!(
+                        m.mount_point.to_str(),
+                        Some("/" | "/sysroot" | "/var" | "/home" | "/var/home")
+                    )))
+        {
+            groups.entry(m.dev).or_insert_with(Vec::new).push(m.clone());
+        }
+    }
+    let mut targets: Vec<_> = groups
+        .into_values()
+        .map(|group| ScanTarget {
+            dev: group[0].dev,
+            source: group[0].source.clone(),
+            mount_point: mounts::main_mount_point(&group),
+            fs_type: group[0].fs_type.clone(),
+        })
+        .collect();
+    targets.sort_by(|a, b| a.mount_point.cmp(&b.mount_point));
+    targets
+}
+
 /// A real disk partition (`/dev/sdb1`, `/dev/nvme1n1p1`, `/dev/mapper/…`),
 /// not a loop-mounted image file, compressed RAM or a network block device.
 fn is_physical(source: &str) -> bool {

@@ -221,11 +221,18 @@ impl Walker<'_> {
         let (mut bytes, mut apparent, mut files) = (0u64, 0u64, 0u64);
         let mut subdirs = Vec::new();
         for entry in entries.flatten() {
+            // Even reading metadata at a mount point can wake another drive.
+            let path = entry.path();
+            if let Some(m) = self.mounts.get(&path)
+                && !self.is_self_bind(m, &path, root)
+            {
+                continue;
+            }
             // DirEntry::metadata does not follow symlinks.
             let Ok(md) = entry.metadata() else { continue };
             if md.is_dir() {
                 bytes += md.blocks() * 512;
-                subdirs.push(entry.path());
+                subdirs.push(path);
                 continue;
             }
             if md.nlink() > 1 && !self.hardlinks.insert((md.dev(), md.ino())) {
@@ -255,12 +262,6 @@ impl Walker<'_> {
         }
 
         subdirs.into_par_iter().for_each(|sub| {
-            if let Some(m) = self.mounts.get(&sub)
-                && !self.is_self_bind(m, &sub, root)
-            {
-                // Another filesystem, or covered by its own scan root.
-                return;
-            }
             match self.rules.match_dir(self.host.host_path(&sub)) {
                 Some(c) => self.walk(&sub, c, None, root),
                 None => {

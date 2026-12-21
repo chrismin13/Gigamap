@@ -25,6 +25,7 @@ use adw::prelude::*;
 use anyhow::{Context, Result};
 use gigamap_core::report::Report;
 use gigamap_core::sandbox::UnsafeToElevate;
+use gigamap_core::volumes::ScanTarget;
 use gtk::{gio, glib};
 
 use crate::jobs::{Job, RootSlot, Who};
@@ -39,6 +40,7 @@ const AUTO_REFRESH_AGE: Duration = Duration::from_secs(10);
 
 /// Pages `--screenshot` can capture.
 const PAGES: &[&str] = &[
+    "drives",
     "scanning",
     "overview",
     "unlock",
@@ -72,6 +74,7 @@ pub struct App {
     pub scroller: gtk::ScrolledWindow,
     pub root: RootSlot,
     pub report: RefCell<Option<Rc<Report>>>,
+    selection: RefCell<Option<Vec<ScanTarget>>>,
     active_scan: RefCell<Option<Arc<Job>>>,
     scan_gen: Cell<u64>,
     elevated: Cell<bool>,
@@ -174,6 +177,7 @@ fn build(gtk_app: &adw::Application, screenshot: Option<Screenshot>) {
         scroller: b.object("scroller").expect("scroller"),
         root: Arc::new(Mutex::new(None)),
         report: RefCell::new(None),
+        selection: RefCell::new(None),
         active_scan: RefCell::new(None),
         scan_gen: Cell::new(0),
         elevated: Cell::new(false),
@@ -204,7 +208,10 @@ fn build(gtk_app: &adw::Application, screenshot: Option<Screenshot>) {
         alerts::maybe_request_background_once();
     }
 
-    // Every new launch rescans (unless GIGAMAP_REPORT_JSON is passed for fast testing).
+    if app.shot_page() == Some("drives") {
+        choose_drives(&app, false);
+        return;
+    }
     if let Some(path) = std::env::var_os("GIGAMAP_REPORT_JSON") {
         if app.shot_page() == Some("scanning") {
             app.stack.set_visible_child_name("scanning");
@@ -224,10 +231,111 @@ fn build(gtk_app: &adw::Application, screenshot: Option<Screenshot>) {
         }
     }
 
+    if app.screenshot.is_none() {
+        choose_drives(&app, true);
+        return;
+    }
     scan(&app, Who::User);
     if app.shot_page() == Some("scanning") {
         capture_later(&app);
     }
+}
+
+fn choose_drives(app: &Rc<App>, startup: bool) {
+    if app.active_scan.borrow().is_some() || app.cleaning.get() {
+        return;
+    }
+    app.report.borrow_mut().take();
+    app.selection.borrow_mut().take();
+    app.elevated.set(false);
+    app.unlock.set_visible(false);
+    app.refresh_btn.set_sensitive(false);
+    app.scanning.set_title("Finding Drives…");
+    app.scanning.set_description(None);
+    app.stack.set_visible_child_name("scanning");
+    let (job, fut) = jobs::start(&app.root, Who::User, |w, _| w.drives());
+    *app.active_scan.borrow_mut() = Some(job);
+    let app = app.clone();
+    glib::spawn_future_local(async move {
+        let result = fut.await;
+        app.active_scan.borrow_mut().take();
+        app.refresh_btn.set_sensitive(true);
+        match result {
+            Ok(targets) if targets.len() == 1 && startup => {
+                app.selection.replace(Some(targets));
+                scan(&app, Who::User);
+            }
+            Ok(targets) if !targets.is_empty() => show_drives(&app, targets),
+            result => {
+                let message = result
+                    .err()
+                    .map_or_else(|| "No drives found".into(), |e| format!("{e:#}"));
+                app.error.set_description(Some(&message));
+                app.stack.set_visible_child_name("error");
+            }
+        }
+        if app.shot_page() == Some("drives") {
+            capture_later(&app);
+        }
+    });
+}
+
+fn show_drives(app: &Rc<App>, targets: Vec<ScanTarget>) {
+    if let Some(old) = app.stack.child_by_name("drives") {
+        app.stack.remove(&old);
+    }
+    let page = adw::StatusPage::builder()
+        .title("Choose Drives to Scan")
+        .icon_name("drive-harddisk-symbolic")
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 24);
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::None);
+    list.add_css_class("boxed-list");
+    content.append(&list);
+    let start = gtk::Button::with_label("Scan");
+    start.add_css_class("pill");
+    start.add_css_class("suggested-action");
+    start.set_halign(gtk::Align::Center);
+    start.set_sensitive(false);
+    content.append(&start);
+    let chosen = Rc::new(RefCell::new(Vec::new()));
+    for t in targets {
+        let row = adw::ActionRow::builder()
+            .use_markup(false)
+            .title(t.mount_point.to_string_lossy())
+            .subtitle(format!("{} · {}", t.source, t.fs_type))
+            .build();
+        let check = gtk::CheckButton::new();
+        row.add_prefix(&check);
+        row.set_activatable_widget(Some(&check));
+        let chosen = chosen.clone();
+        let start = start.clone();
+        check.connect_toggled(move |check| {
+            let mut selected = chosen.borrow_mut();
+            if check.is_active() {
+                selected.push(t.clone());
+            } else {
+                selected.retain(|other| other != &t);
+            }
+            start.set_sensitive(!selected.is_empty());
+        });
+        list.append(&row);
+    }
+    let weak = Rc::downgrade(app);
+    start.connect_clicked(move |_| {
+        if let Some(app) = weak.upgrade() {
+            app.selection.replace(Some(chosen.borrow().clone()));
+            scan(&app, Who::User);
+        }
+    });
+    let clamp = adw::Clamp::builder()
+        .maximum_size(480)
+        .child(&content)
+        .build();
+    page.set_child(Some(&clamp));
+    app.stack.add_named(&page, Some("drives"));
+    app.stack.set_visible_child_name("drives");
 }
 
 fn load_report_json(path: &std::path::Path) -> Result<Report> {
@@ -242,6 +350,9 @@ fn register_actions(gtk_app: &adw::Application, app: &Rc<App>) {
         a.connect_activate(move |_, _| f());
         app.window.add_action(&a);
     };
+
+    let a = app.clone();
+    add("drives", Box::new(move || choose_drives(&a, false)));
 
     let a = app.clone();
     add(
@@ -362,6 +473,12 @@ fn cancel_scan(app: &Rc<App>) {
 /// Build a report in the background, showing live progress (in place when
 /// results already exist), and allow cancelling cleanly.
 fn scan(app: &Rc<App>, who: Who) {
+    if app.selection.borrow().is_none() && app.screenshot.is_none() {
+        if who == Who::User {
+            choose_drives(app, false);
+        }
+        return;
+    }
     // Stop any previous scan first.
     cancel_scan(app);
     app.files_changed.set(false);
@@ -391,8 +508,9 @@ fn scan(app: &Rc<App>, who: Who) {
         app.stack.set_visible_child_name("scanning");
     }
 
+    let selection = app.selection.borrow().clone();
     let (job, fut) = jobs::start(&app.root, who, move |w, progress| {
-        w.report(true, elevated.then_some(SAMPLE_SECS), |n| {
+        w.report_selected(true, elevated.then_some(SAMPLE_SECS), selection, |n| {
             progress.store(n, Relaxed)
         })
     });

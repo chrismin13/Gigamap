@@ -163,18 +163,45 @@ pub struct Finding {
 }
 
 pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<Report> {
-    let all_mounts = mounts::read_mounts()?;
+    build_selected(host, opts, progress, mounts::read_mounts()?, None)
+}
+
+pub(crate) fn build_selected(
+    host: &Host,
+    opts: ReportOptions,
+    progress: &AtomicU64,
+    all_mounts: Vec<mounts::Mount>,
+    selection: Option<&[volumes::ScanTarget]>,
+) -> Result<Report> {
+    // Filter discovery only. Walkers need the full table to stop at nested mounts.
+    let selected;
+    let (discovery, complete) = if let Some(chosen) = selection {
+        let current = volumes::scan_targets(&all_mounts);
+        anyhow::ensure!(
+            !chosen.is_empty() && chosen.iter().all(|t| current.contains(t)),
+            "Drive selection changed. Choose drives again."
+        );
+        selected = all_mounts
+            .iter()
+            .filter(|m| chosen.iter().any(|t| t.dev == m.dev))
+            .cloned()
+            .collect::<Vec<_>>();
+        (&selected, current.iter().all(|t| chosen.contains(t)))
+    } else {
+        (&all_mounts, true)
+    };
+    // App inventories can follow configured paths (e.g. external Steam libraries).
     let privileged = rustix::process::geteuid().is_root();
     let users = users::users(host);
-    let drives = Drives::find(host, &all_mounts, &users);
-    let rules = drives.rules(host, &all_mounts, &users);
+    let drives = Drives::find(host, discovery, &users);
+    let rules = drives.rules(host, &all_mounts, if complete { &users } else { &[] });
 
-    let mut deployments = ostree::deployments();
+    let mut deployments = complete.then(ostree::deployments).flatten();
 
     // Providers measure their own folders; run them alongside the main scan.
     let (providers, mut filesystems) = rayon::join(
         || {
-            opts.scan.then(|| {
+            (opts.scan && complete).then(|| {
                 let (((f, c), os), ((st, dc), (d, (v, cd)))) = rayon::join(
                     || {
                         rayon::join(
@@ -224,6 +251,7 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
                 opts,
                 progress,
                 &all_mounts,
+                discovery,
                 &rules,
                 privileged,
                 &users,
@@ -289,7 +317,11 @@ pub fn build(host: &Host, opts: ReportOptions, progress: &AtomicU64) -> Result<R
     suggestions.extend(health::balance_suggestion(&filesystems));
 
     let walked: Vec<(u32, u32)> = filesystems.iter().map(|f| f.fs.dev).collect();
-    let other_volumes = volumes::other_volumes(host, &all_mounts, &walked);
+    let other_volumes = if complete {
+        volumes::other_volumes(host, &all_mounts, &walked)
+    } else {
+        Vec::new()
+    };
     let mut findings: Vec<Finding> = other_volumes
         .iter()
         .filter_map(|v| ostree::boot_finding(v, deployments.as_deref(), os_storage.as_ref()))
@@ -399,12 +431,13 @@ fn build_filesystems(
     opts: ReportOptions,
     progress: &AtomicU64,
     all_mounts: &[mounts::Mount],
+    discovery: &[mounts::Mount],
     rules: &Rules,
     privileged: bool,
     users: &[User],
     drives: Drives,
 ) -> Vec<FsReport> {
-    let mut out: Vec<FsReport> = btrfs::discover(all_mounts)
+    let mut out: Vec<FsReport> = btrfs::discover(discovery)
         .into_iter()
         .map(|fs| {
             let scanned = opts
@@ -440,7 +473,7 @@ fn build_filesystems(
         })
         .collect();
     // Other filesystems (ext4, xfs, NTFS…) get the folder walk only.
-    let plain = volumes::plain_filesystems(host, all_mounts, users);
+    let plain = volumes::plain_filesystems(host, discovery, users);
     out.extend(plain.into_iter().chain(drives.plain).map(|p| {
         let breakdown = opts.scan.then(|| {
             let r = scan::scan(host, rules, all_mounts, p.fs.dev, progress);
@@ -712,6 +745,36 @@ mod tests {
             mount((0, 60), "/mnt/nas", "nfs4", "nas:/export"),
             mount((0, 70), "/run/user/1000", "tmpfs", "tmpfs"),
         ];
+
+        let choices = volumes::scan_targets(&all);
+        assert_eq!(
+            choices.iter().map(|t| t.dev).collect::<Vec<_>>(),
+            [(8, 2), (8, 17), (8, 33)]
+        );
+        let scan_only = |chosen: &[volumes::ScanTarget]| {
+            build_selected(
+                &host,
+                ReportOptions {
+                    scan: true,
+                    sample: None,
+                },
+                &AtomicU64::new(0),
+                all.clone(),
+                Some(chosen),
+            )
+        };
+        let report = scan_only(&choices[1..2]).unwrap();
+        assert_eq!(report.filesystems.len(), 1);
+        assert_eq!(report.filesystems[0].fs.dev, (8, 17));
+        assert_eq!(
+            report.filesystems[0].breakdown.as_ref().unwrap().scan.files,
+            2
+        );
+        assert!(report.steam.is_none() && report.other_volumes.is_empty());
+        assert!(scan_only(&[]).is_err());
+        let mut stale = choices[1].clone();
+        stale.source = "/dev/replaced".into();
+        assert!(scan_only(&[stale]).is_err());
 
         let drives = Drives::find(&host, &all, &users);
         let found: Vec<_> = drives
