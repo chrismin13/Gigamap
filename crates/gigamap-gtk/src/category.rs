@@ -12,7 +12,6 @@ use gigamap_core::containers::ContainerKind;
 use gigamap_core::docker;
 use gigamap_core::flatpak::{FlatpakRef, RefKind};
 use gigamap_core::report::{CategoryUsage, Report, human};
-use gigamap_core::scan::FolderUsage;
 use gigamap_core::vms::ImageFormat;
 
 use crate::help::{self, Term};
@@ -72,9 +71,29 @@ pub fn build_page(report: &Report, id: &str, ctx: &Context) -> adw::NavigationPa
     }
 
     // Top folders in this category (clickable -> Folder Explorer).
-    let folders = category_folders(report, id);
-    if !folders.is_empty() {
-        body.append(&build_folders_group(&folders, ctx));
+    for fs in &report.filesystems {
+        let Some(breakdown) = &fs.breakdown else {
+            continue;
+        };
+        let mut folders: Vec<_> = breakdown
+            .scan
+            .folders
+            .iter()
+            .filter(|f| f.category == id && f.bytes >= 1 << 20)
+            .collect();
+        if folders.is_empty() {
+            continue;
+        }
+        folders.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
+        let mut heading = format!("Top Folders ({})", folders.len());
+        if report.filesystems.len() > 1 {
+            heading.push_str(&format!(" · {}", fs.mount_point.display()));
+        }
+        let group = widgets::group(&heading, None);
+        for folder in folders.into_iter().take(30) {
+            group.add(&folder_row(folder, ctx));
+        }
+        body.append(&group);
     }
 
     // Power-user technical details expander.
@@ -142,19 +161,6 @@ fn find_category(report: &Report, id: &str) -> Option<CategoryUsage> {
         combined.unreadable_dirs = combined.unreadable_dirs.saturating_add(c.unreadable_dirs);
     }
     Some(combined)
-}
-
-fn category_folders(report: &Report, id: &str) -> Vec<FolderUsage> {
-    let mut list: Vec<FolderUsage> = report
-        .filesystems
-        .iter()
-        .filter_map(|f| f.breakdown.as_ref())
-        .flat_map(|b| b.scan.folders.iter())
-        .filter(|f| f.category == id && f.bytes >= 1 << 20)
-        .cloned()
-        .collect();
-    list.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
-    list
 }
 
 fn has_related_suggestions(report: &Report, id: &str) -> bool {
@@ -1310,28 +1316,24 @@ fn build_logs(body: &gtk::Box, report: &Report, _ctx: &Context) {
 // Folder Tree & Technical Details (shared across all categories)
 // ---------------------------------------------------------------------------
 
-fn build_folders_group(folders: &[FolderUsage], ctx: &Context) -> adw::PreferencesGroup {
-    let g = widgets::group(&format!("Top Folders ({})", folders.len()), None);
-    for f in folders.iter().take(30) {
-        let mut sub = format!("{} files", widgets::fmt_count(f.files));
-        if f.loose_files {
-            sub.push_str(" · loose files");
-        }
-        let row = widgets::size_row(&f.path.display().to_string(), &sub, &human(f.bytes), None);
-        row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
-        row.add_suffix(&widgets::open_files_button(
-            &ctx.window,
-            &ctx.toasts,
-            &f.path,
-        ));
-        row.add_suffix(&widgets::copy_path_button(&ctx.toasts, &f.path));
-        widgets::make_nav_row(&row);
-        let p = f.path.clone();
-        let open = ctx.open_folder.clone();
-        row.connect_activated(move |_| open(p.clone()));
-        g.add(&row);
+fn folder_row(f: &gigamap_core::scan::FolderUsage, ctx: &Context) -> adw::ActionRow {
+    let mut sub = format!("{} files", widgets::fmt_count(f.files));
+    if f.loose_files {
+        sub.push_str(" · loose files");
     }
-    g
+    let row = widgets::size_row(&f.path.display().to_string(), &sub, &human(f.bytes), None);
+    row.add_prefix(&gtk::Image::from_icon_name("folder-symbolic"));
+    row.add_suffix(&widgets::open_files_button(
+        &ctx.window,
+        &ctx.toasts,
+        &f.path,
+    ));
+    row.add_suffix(&widgets::copy_path_button(&ctx.toasts, &f.path));
+    widgets::make_nav_row(&row);
+    let p = f.path.clone();
+    let open = ctx.open_folder.clone();
+    row.connect_activated(move |_| open(p.clone()));
+    row
 }
 
 fn build_technical_details(c: &CategoryUsage) -> gtk::ListBox {
